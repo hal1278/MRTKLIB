@@ -149,10 +149,12 @@ Services that a stage has not ported yet are provided as stubs (section 4.2).
 
 ```text
 src/platform/
-  plat_*.h            declarations and contracts, shared by both backends
+  plat_compat.h       plat_mkdir, plat_unsetenv contracts (implemented)
+  plat_time.h         plat_tickget, plat_sleepms contracts (implemented)
+  plat_*.h            remaining service contracts (planned)
   posix/
-    compat.c          mkdir, unsetenv
-    time.c            tick, sleep
+    compat.c          plat_mkdir, plat_unsetenv (implemented)
+    time.c            plat_tickget, plat_sleepms (implemented)
     path.c            path splitting, directory creation
     net.c             socket primitives
     serial.c          serial device
@@ -168,15 +170,20 @@ src/platform/
 
 - Both directories contain the same set of files. A missing Windows port is a
   stub file, never a missing file, so the file lists can be compared.
-- Platform sources are compiled into the `mrtklib` library. Applications
-  (for example the RPC adapter) include the platform headers through an
-  internal include path. The headers are not installed and are not included by
-  public headers.
+- The implemented `compat.c` and `time.c` sources compile into the C11 OBJECT
+  library `mrtk_platform`. Its objects are included in the static `mrtklib`
+  archive through `target_sources`. Platform contract tests link only
+  `mrtk_platform`, so they can build before the rest of the library is portable.
+  `src/platform` is a private include directory of `mrtk_platform`, `mrtklib`
+  and `mrtk` (including the RPC adapter). The headers are not installed and are
+  not included by public headers. Public `tickget()` and `sleepms()` remain in
+  `src/core/mrtk_time.c` and delegate to the internal time functions.
 - Type definitions that differ (the socket handle type, `socklen_t`,
   `fd_set`) live in a per-OS header that the include path selects, so no
   header needs `#if` to choose them.
-- File names above are illustrative; the final names and the function prefix
-  are fixed when each service is implemented.
+- `plat_compat.h`, `plat_time.h`, `compat.c` and `time.c` are the implemented
+  names, and internal functions use the `plat_` prefix. The remaining files in
+  the tree are planned; their names are fixed as each service is implemented.
 
 ### 4.2 Stubs
 
@@ -191,9 +198,9 @@ silent failure.
 - One CMake variable selects the backend directory (`win32` when `WIN32` is
   true, `posix` otherwise).
 - Windows builds link `ws2_32` (sockets).
-- `mrtklib` declares its pthread dependency as a public link dependency. Today
-  the library uses pthreads but does not declare it; the CLI and several test
-  targets link `pthread` themselves.
+- `mrtklib` declares its pthread dependency through `Threads::Threads` as a
+  PUBLIC link dependency. The CLI and several test targets also retain their
+  explicit `pthread` links.
 - Features that are absent on a platform are selected by CMake options and
   stub sources, never by `#if`:
   - `MRTK_WITH_RPC` (existing): the RPC adapter or its stub.
@@ -513,7 +520,6 @@ moves its code:
 
 | File | Macros | Removed with |
 |---|---|---|
-| `src/core/mrtk_time.c` | `CLOCK_MONOTONIC_RAW` | time service (stage A) |
 | `src/stream/mrtk_stream.c` | `CRTSCTS`, `B460800`, `B921600` | serial device (stage B) |
 | `apps/rtkrcv/rcvrpc.c` | `__linux__` | entropy service (stage B) |
 | `apps/rtkrcv/rcvcmd.c` | `_WIN32` | process launcher (stage B) |
@@ -522,7 +528,32 @@ moves its code:
 ### 7.3 Where the checks run
 
 The checks run locally first, together with the test suite, before a change is
-merged. Whether they also become CI jobs, and whether a Windows runner is
+merged. Run the platform boundary script from the repository root with the
+host compiler, or with both compilers (compiler arguments stay inside the
+quoted command):
+
+```sh
+python3 scripts/checks/check_platform_rules.py --cc cc
+python3 scripts/checks/check_platform_rules.py --cc cc \
+  --cc "x86_64-w64-mingw32-gcc -isystem /path/to/winpthreads/include"
+```
+
+`--root DIR` selects another source tree; omitting `--cc` defaults to `cc`.
+The script collects macros from each compiler's available system headers,
+prints violations as `file:line: message`, and exits with status 1 for any
+violation or failed macro collection (0 otherwise). It also rejects stale
+conditional exceptions, checks public includes against C11 plus `pthread.h`,
+and compares backend file names. It is not registered as a ctest test.
+
+Run the checker self-tests with Python's standard library only (no compiler
+required):
+
+```sh
+python3 scripts/checks/test_check_platform_rules.py
+```
+
+The self-tests are also kept outside ctest.
+Whether these checks also become CI jobs, and whether a Windows runner is
 added, is proposed separately; a Windows runner in particular has a running
 cost.
 
