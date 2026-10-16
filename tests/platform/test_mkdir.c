@@ -19,6 +19,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     snprintf(missing, size, "%s/missing/child", argv[1]);
+    rmdir(missing);
+    rmdir(argv[1]);
     if (plat_mkdir(argv[1]) != 0) {
         perror("create test directory");
         free(missing);

@@ -77,11 +77,12 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"\n]+)[>"]')
 CONDITIONAL = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b(.*)", re.DOTALL)
 DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)")
 IDENTIFIER = re.compile(r"\b[A-Za-z_]\w*\b")
-COMMENTS = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
+LITERAL = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
+COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*|" + LITERAL.pattern, re.DOTALL)
 
 
 def logical_lines(source):
-    """Splice C continuation lines before comments, keeping physical line locations."""
+    """Splice continuations and mask comments, keeping physical line locations."""
     splices = []
 
     def splice(match):
@@ -89,10 +90,18 @@ def logical_lines(source):
         return ""
 
     source = re.sub(r"\\\n", splice, source)
-    source = COMMENTS.sub(
-        lambda match: re.sub(r"[^\n]", " ", match[0]) if match[0].startswith("/") else match[0],
-        source,
-    )
+
+    def comment(match):
+        if not match[0].startswith("/"):
+            return match[0]
+        # Comment newlines do not end directives. Spaces retain token offsets.
+        splices.extend(
+            match.start() + index + 1 for index, char in enumerate(match[0]) if char == "\n"
+        )
+        return " " * len(match[0])
+
+    source = COMMENTS.sub(comment, source)
+    splices.sort()
     offset = 0
     for number, line in enumerate(source.splitlines(keepends=True), 1):
         first = bisect_right(splices, offset)
@@ -186,7 +195,8 @@ def check(root, compilers):
         for number, line, continuations in lines:
             conditional = CONDITIONAL.match(line)
             if conditional:
-                for identifier in IDENTIFIER.finditer(conditional[1]):
+                condition = LITERAL.sub(lambda match: " " * len(match[0]), conditional[1])
+                for identifier in IDENTIFIER.finditer(condition):
                     macro = identifier[0]
                     if macro in macros and macro in project_definitions:
                         collisions.add(macro)

@@ -198,9 +198,9 @@ silent failure.
 - One CMake variable selects the backend directory (`win32` when `WIN32` is
   true, `posix` otherwise).
 - Windows builds link `ws2_32` (sockets).
-- `mrtklib` declares its pthread dependency as a public link dependency. Today
-  the library uses pthreads but does not declare it; the CLI and several test
-  targets link `pthread` themselves.
+- `mrtklib` declares its pthread dependency through `Threads::Threads` as a
+  PUBLIC link dependency. The CLI and several test targets also retain their
+  explicit `pthread` links.
 - Features that are absent on a platform are selected by CMake options and
   stub sources, never by `#if`:
   - `MRTK_WITH_RPC` (existing): the RPC adapter or its stub.
@@ -544,6 +544,15 @@ prints violations as `file:line: message`, and exits with status 1 for any
 violation or failed macro collection (0 otherwise). It also rejects stale
 conditional exceptions, checks public includes against C11 plus `pthread.h`,
 and compares backend file names. It is not registered as a ctest test.
+
+Run the checker self-tests with Python's standard library only (no compiler
+required):
+
+```sh
+python3 scripts/checks/test_check_platform_rules.py
+```
+
+The self-tests are also kept outside ctest.
 Whether these checks also become CI jobs, and whether a Windows runner is
 added, is proposed separately; a Windows runner in particular has a running
 cost.
