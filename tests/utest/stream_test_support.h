@@ -89,9 +89,9 @@ static inline void status(stream_t* stream, int expected, const char* message) {
     CHECK(strcmp(text, message) == 0);
 }
 
-/* pinned current behaviour: a fresh stream has tact=0; the signed activity
- * check can mark it active when tickget's high bit is set (also on macOS's
- * wall-clock fallback). Do not assume a particular uptime or wall-clock phase. */
+/* pinned current behaviour (kept, display only): a fresh stream has tact=0;
+ * the signed activity check can mark it active when tickget's high bit is set
+ * (also on macOS's wall-clock fallback). Do not assume an uptime or clock phase. */
 static inline int initial_connected_state(uint32_t tick) { return (int)tick <= 200 ? 3 : 2; }
 
 typedef struct {
@@ -110,7 +110,7 @@ static struct {
 
 static inline void report_metrics(void) {
     printf(
-        "U23_METRICS activity_checks=%u activity_undecided=%u initial_checks=%u initial_undecided=%u "
+        "stream test metrics: activity_checks=%u activity_undecided=%u initial_checks=%u initial_undecided=%u "
         "reopen_attempts=%u reopen_retries=%u waiting_skipped=%u connect_error=%u recv_error=%u\n",
         metrics.activity_checks, metrics.activity_undecided, metrics.initial_checks, metrics.initial_undecided,
         metrics.reopen_attempts, metrics.reopen_retries, metrics.waiting_skipped, metrics.connect_error,

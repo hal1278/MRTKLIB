@@ -31,8 +31,8 @@ static void settings_one(const char* options, tcflag_t flags, speed_t speed) {
     requested.c_iflag = requested.c_oflag = requested.c_lflag = 0;
     requested.c_cc[VMIN] = requested.c_cc[VTIME] = 0;
     CHECK(cfsetispeed(&requested, speed) == 0 && cfsetospeed(&requested, speed) == 0);
-    /* pinned current behaviour: openserial ORs CS7 into the existing CS8,
-     * rather than clearing CSIZE. Thus a request for seven bits remains CS8. */
+    /* known defect, to be fixed: openserial ORs CS7 into the existing CS8
+     * instead of clearing CSIZE, so a request for seven bits remains CS8. */
     requested.c_cflag |= flags;
     /* Probe this PTY's termios support separately: PTYs can discard parity or
      * reject tcsetattr. No OS names or real serial hardware are assumed. */
@@ -43,7 +43,7 @@ static void settings_one(const char* options, tcflag_t flags, speed_t speed) {
     snprintf(path, sizeof(path), "%s:%s", port, options);
     snprintf(dev, sizeof(dev), "/dev/%s", port);
     strinit(&stream);
-    /* pinned current behaviour: stropen succeeds even when the driver probe
+    /* known defect, to be fixed: stropen succeeds even when the driver
      * rejects the settings, because openserial ignores tcsetattr's return. */
     CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
     connected_status(&stream, NULL, dev, NULL);
@@ -99,11 +99,11 @@ static void existing_flags(void) {
     strinit(&stream);
     CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
     CHECK(tcgetattr(slave, &observed) == 0);
-    /* pinned current behaviour: 8:n:1 with no flow option does not clear
+    /* known defect, to be fixed: 8:n:1 with no flow option does not clear
      * pre-existing parity, stop or flow bits that this PTY retains. */
     CHECK((observed.c_cflag & mask) == retained);
-    printf("U23_TERMIOS retained_stop=%d retained_odd=%d retained_parity=%d retained_rts=%d\n", !!(retained & CSTOPB),
-           !!(retained & PARODD), !!(retained & PARENB), !!(retained & CRTSCTS));
+    printf("termios retained: stop=%d odd=%d parity=%d rts=%d\n", !!(retained & CSTOPB), !!(retained & PARODD),
+           !!(retained & PARENB), !!(retained & CRTSCTS));
     strclose(&stream);
     close(slave);
     close(master);
@@ -141,14 +141,14 @@ static void io(void) {
     CHECK(write(master, "serial\r\n", 8) == 8);
     activity = stream_bytes(&stream, "serial\r\n", 8);
     connected_status(&stream, &activity, dev, NULL);
-    /* pinned current behaviour: writeserial delivers bytes but always returns
-     * its zero-initialized ns; strsum consequently counts no output bytes. */
+    /* known defect, to be fixed (h-shiono/MRTKLIB#343): writeserial delivers
+     * bytes but always returns 0, so strsum counts no output bytes. */
     CHECK(strwrite(&stream, (uint8_t*)"reply\n", 6) == 0);
     fd_bytes(master, "reply\n", 6);
     strsum(&stream, &inb, NULL, &outb, NULL);
     CHECK(inb == 8 && outb == 0);
-    /* pinned current behaviour: reopen retains the last successful read time;
-     * writeserial's zero return does not update stream activity. */
+    /* pinned current behaviour (kept, display only): reopen retains the last
+     * read time. Writes do not update it while writeserial returns 0 (#343). */
     for (attempt = 0; attempt < 5; attempt++) {
         CHECK(write(master, "reopened", 8) == 8);
         activity = stream_bytes(&stream, "reopened", 8);
@@ -178,9 +178,9 @@ static void errors(void) {
     strclose(&stream);
     /* A slash after /dev/null guarantees ENOTDIR, without guessing a missing
      * device name or pinning an OS-specific numeric errno. */
-    CHECK(!stropen(&stream, STR_SERIAL, STR_MODE_RW, "null/u23-missing:115200:8:n:1"));
+    CHECK(!stropen(&stream, STR_SERIAL, STR_MODE_RW, "null/mrtk-test-missing:115200:8:n:1"));
     CHECK(strstat(&stream, message) == -1);
-    matches(message, "^/dev/null/u23-missing open error \\([0-9]+\\)$");
+    matches(message, "^/dev/null/mrtk-test-missing open error \\([0-9]+\\)$");
     CHECK(!stream.port);
     strclose(&stream);
     close(slave);

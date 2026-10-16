@@ -38,8 +38,9 @@ static void stdin_pipe(void) {
     connected_status(&stream, &activity, "", NULL);
     close(fds[1]);
     start = now_ms();
-    /* pinned current behaviour: pipe EOF is 0 forever, with no "end" message;
-     * the stdin branch bypasses the regular file's feof handling. */
+    /* pinned current behaviour (kept, standard input is a stream that does
+     * not end): pipe EOF reads 0 forever, with no "end" message; the stdin
+     * branch bypasses the regular file's feof handling. */
     for (i = 0; i < 100; i++) CHECK(strread(&stream, &byte, 1) == 0);
     CHECK(now_ms() - start < 1000);
     connected_status(&stream, &activity, "", NULL);
@@ -64,8 +65,8 @@ static void colon(void) {
         snprintf(tag, sizeof(tag), "%s.tag", path);
         CHECK(stropen(&stream, STR_FILE, STR_MODE_W, options));
         connected_status(&stream, tagged ? &activity : NULL, "", NULL);
-        /* pinned current behaviour: close/open retains the previous I/O time.
-         * A slow reopen cannot distinguish retention from an activity reset. */
+        /* pinned current behaviour (kept, display only): close/open retains
+         * the previous I/O time; a slow reopen cannot tell it from a reset. */
         for (attempt = 0; attempt < 5; attempt++) {
             activity = timed_write(&stream, "colon path", 10);
             strclose(&stream);
