@@ -2489,7 +2489,8 @@ static int check_bit_width_combo(rtcm_t* rtcm, cssr_t* cssr, int i0) {
 }
 
 /* print a 64-bit mask as "%lx" does where long has 64 bits (C90 has no 64-bit
- * length modifier, and long has 32 bits on Windows) */
+ * length modifier, and long has 32 bits on Windows); claslib 0.9.0 prints these
+ * masks with %llx and builds as C99 */
 static void print_mask64(FILE* fp, uint64_t mask) {
     uint32_t hi = (uint32_t)(mask >> 32), lo = (uint32_t)(mask & 0xffffffff);
     if (hi) {
