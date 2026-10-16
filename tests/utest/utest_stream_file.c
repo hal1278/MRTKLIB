@@ -9,6 +9,8 @@ static void cleanup(void) {
     unlink(path);
     snprintf(path, sizeof(path), "%s/C:/x.ubx", directory);
     unlink(path);
+    snprintf(path, sizeof(path), "%s/C:/plain.ubx.tag", directory);
+    unlink(path);
     snprintf(path, sizeof(path), "%s/C:/plain.ubx", directory);
     unlink(path);
     snprintf(path, sizeof(path), "%s/C:", directory);
@@ -21,25 +23,26 @@ static void stdin_pipe(void) {
     int fds[2], saved = dup(STDIN_FILENO), i;
     uint8_t byte;
     double start;
+    activity_t activity;
     CHECK(saved >= 0 && pipe(fds) == 0);
     CHECK(dup2(fds[0], STDIN_FILENO) == STDIN_FILENO);
     close(fds[0]);
     strinit(&stream);
     CHECK(stropen(&stream, STR_FILE, STR_MODE_R, ""));
-    status(&stream, initial_connected_state(), "");
+    connected_status(&stream, NULL, "", NULL);
     start = now_ms();
     for (i = 0; i < 10; i++) CHECK(strread(&stream, &byte, 1) == 0);
     CHECK(now_ms() - start < 1000);
     CHECK(write(fds[1], "stdin\r\n\032", 8) == 8);
-    stream_bytes(&stream, "stdin\r\n\032", 8);
-    status(&stream, 3, "");
+    activity = stream_bytes(&stream, "stdin\r\n\032", 8);
+    connected_status(&stream, &activity, "", NULL);
     close(fds[1]);
     start = now_ms();
     /* pinned current behaviour: pipe EOF is 0 forever, with no "end" message;
      * the stdin branch bypasses the regular file's feof handling. */
     for (i = 0; i < 100; i++) CHECK(strread(&stream, &byte, 1) == 0);
     CHECK(now_ms() - start < 1000);
-    status(&stream, 3, "");
+    connected_status(&stream, &activity, "", NULL);
     strclose(&stream); /* Currently fclose(stdin), including descriptor zero. */
     CHECK(dup2(saved, STDIN_FILENO) == STDIN_FILENO);
     close(saved);
@@ -50,7 +53,8 @@ static void colon(void) {
     char path[256], options[272], tag[260], extended[4096];
     struct stat info;
     uint8_t byte;
-    int tagged;
+    int tagged, attempt;
+    activity_t activity;
     CHECK(mkdtemp(directory));
     CHECK(atexit(cleanup) == 0);
     strinit(&stream);
@@ -59,10 +63,20 @@ static void colon(void) {
         snprintf(options, sizeof(options), "%s%s", path, tagged ? "::T" : "");
         snprintf(tag, sizeof(tag), "%s.tag", path);
         CHECK(stropen(&stream, STR_FILE, STR_MODE_W, options));
-        /* The second path inherits recent activity from the first path. */
-        status(&stream, tagged ? 3 : initial_connected_state(), "");
-        CHECK(strwrite(&stream, (uint8_t*)"colon path", 10) == 10);
-        strclose(&stream);
+        connected_status(&stream, tagged ? &activity : NULL, "", NULL);
+        /* pinned current behaviour: close/open retains the previous I/O time.
+         * A slow reopen cannot distinguish retention from an activity reset. */
+        for (attempt = 0; attempt < 5; attempt++) {
+            activity = timed_write(&stream, "colon path", 10);
+            strclose(&stream);
+            CHECK(stropen(&stream, STR_FILE, STR_MODE_R, options));
+            if (recent_reopen_status(&stream, &activity, NULL, extended)) break;
+            if (attempt < 4) {
+                strclose(&stream);
+                CHECK(stropen(&stream, STR_FILE, STR_MODE_W, options));
+            }
+        }
+        require_recent_reopen(attempt);
         CHECK(stat(path, &info) == 0 && info.st_size == 10);
         if (tagged) {
             FILE* fp;
@@ -75,14 +89,11 @@ static void colon(void) {
         } else {
             CHECK(stat(tag, &info) == -1 && errno == ENOENT);
         }
-        CHECK(stropen(&stream, STR_FILE, STR_MODE_R, options));
-        /* pinned current behaviour: close/open does not reset recent activity. */
-        CHECK(strstatx(&stream, extended) == 3);
         CHECK(strstr(extended, tagged ? "timetag = 1\n" : "timetag = 0\n"));
         CHECK(strstr(extended, path));
-        stream_bytes(&stream, "colon path", 10);
+        activity = stream_bytes(&stream, "colon path", 10);
         CHECK(strread(&stream, &byte, 1) == 0);
-        status(&stream, 3, "end");
+        connected_status(&stream, &activity, "end", NULL);
         strclose(&stream);
     }
 }
@@ -96,5 +107,6 @@ int main(int argc, char** argv) {
         colon();
     else
         CHECK(0);
+    report_metrics();
     return 0;
 }

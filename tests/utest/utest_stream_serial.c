@@ -46,7 +46,7 @@ static void settings_one(const char* options, tcflag_t flags, speed_t speed) {
     /* pinned current behaviour: stropen succeeds even when the driver probe
      * rejects the settings, because openserial ignores tcsetattr's return. */
     CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
-    status(&stream, initial_connected_state(), dev);
+    connected_status(&stream, NULL, dev, NULL);
     CHECK(tcgetattr(slave, &actual) == 0);
     CHECK((actual.c_cflag & (CSIZE | PARENB | PARODD | CSTOPB | CRTSCTS)) ==
           (expected.c_cflag & (CSIZE | PARENB | PARODD | CSTOPB | CRTSCTS)));
@@ -66,6 +66,49 @@ static void settings_one(const char* options, tcflag_t flags, speed_t speed) {
     close(master);
 }
 
+static void existing_flags(void) {
+    const tcflag_t mask = PARENB | PARODD | CSTOPB | CRTSCTS;
+    const tcflag_t candidates[] = {CSTOPB, PARODD, PARENB, CRTSCTS};
+    stream_t stream;
+    struct termios seeded, trial, observed;
+    tcflag_t retained;
+    int slave, master;
+    size_t i;
+    char port[128], path[256];
+    master = pty(port, sizeof(port), &slave);
+    CHECK(tcgetattr(slave, &seeded) == 0);
+    seeded.c_cflag &= ~(CSIZE | mask);
+    seeded.c_cflag |= CS8;
+    CHECK(tcsetattr(slave, TCSANOW, &seeded) == 0);
+    CHECK(tcgetattr(slave, &seeded) == 0);
+    for (i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        trial = seeded;
+        trial.c_cflag |= candidates[i];
+        if (tcsetattr(slave, TCSANOW, &trial) == 0) {
+            CHECK(tcgetattr(slave, &observed) == 0);
+            if ((observed.c_cflag & seeded.c_cflag & mask) == (seeded.c_cflag & mask)) seeded = observed;
+        } else {
+            CHECK(errno == EINVAL);
+        }
+        CHECK(tcsetattr(slave, TCSANOW, &seeded) == 0);
+    }
+    CHECK(tcgetattr(slave, &seeded) == 0);
+    retained = seeded.c_cflag & mask;
+    CHECK(retained != 0);
+    snprintf(path, sizeof(path), "%s:115200:8:n:1", port);
+    strinit(&stream);
+    CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
+    CHECK(tcgetattr(slave, &observed) == 0);
+    /* pinned current behaviour: 8:n:1 with no flow option does not clear
+     * pre-existing parity, stop or flow bits that this PTY retains. */
+    CHECK((observed.c_cflag & mask) == retained);
+    printf("U23_TERMIOS retained_stop=%d retained_odd=%d retained_parity=%d retained_rts=%d\n", !!(retained & CSTOPB),
+           !!(retained & PARODD), !!(retained & PARENB), !!(retained & CRTSCTS));
+    strclose(&stream);
+    close(slave);
+    close(master);
+}
+
 static void settings(void) {
     settings_one("115200:8:n:1", CS8, B115200);
     settings_one("115200:7:n:1", CS7, B115200);
@@ -79,36 +122,44 @@ static void settings(void) {
 #ifdef B921600
     settings_one("921600:8:n:1", CS8, B921600);
 #endif
+    existing_flags();
 }
 
 static void io(void) {
     stream_t stream;
-    int slave, master, inb, outb;
+    int slave, master, inb, outb, attempt;
     char port[128], path[256], dev[140];
     uint8_t byte;
+    activity_t activity;
     master = pty(port, sizeof(port), &slave);
     snprintf(path, sizeof(path), "%s:115200:8:n:1", port);
     snprintf(dev, sizeof(dev), "/dev/%s", port);
     strinit(&stream);
     CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
-    status(&stream, initial_connected_state(), dev);
+    connected_status(&stream, NULL, dev, NULL);
     CHECK(strread(&stream, &byte, 1) == 0);
     CHECK(write(master, "serial\r\n", 8) == 8);
-    stream_bytes(&stream, "serial\r\n", 8);
-    status(&stream, 3, dev);
+    activity = stream_bytes(&stream, "serial\r\n", 8);
+    connected_status(&stream, &activity, dev, NULL);
     /* pinned current behaviour: writeserial delivers bytes but always returns
      * its zero-initialized ns; strsum consequently counts no output bytes. */
     CHECK(strwrite(&stream, (uint8_t*)"reply\n", 6) == 0);
     fd_bytes(master, "reply\n", 6);
     strsum(&stream, &inb, NULL, &outb, NULL);
     CHECK(inb == 8 && outb == 0);
-    strclose(&stream);
-    status(&stream, 0, "");
-    CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
-    /* pinned current behaviour: reopen retains the recent activity timestamp. */
-    status(&stream, 3, dev);
-    CHECK(write(master, "reopened", 8) == 8);
-    stream_bytes(&stream, "reopened", 8);
+    /* pinned current behaviour: reopen retains the last successful read time;
+     * writeserial's zero return does not update stream activity. */
+    for (attempt = 0; attempt < 5; attempt++) {
+        CHECK(write(master, "reopened", 8) == 8);
+        activity = stream_bytes(&stream, "reopened", 8);
+        strclose(&stream);
+        status(&stream, 0, "");
+        CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
+        if (recent_reopen_status(&stream, &activity, dev, NULL)) break;
+    }
+    require_recent_reopen(attempt);
+    CHECK(write(master, "after reopen", 12) == 12);
+    stream_bytes(&stream, "after reopen", 12);
     strclose(&stream);
     close(slave);
     close(master);
@@ -138,14 +189,30 @@ static void errors(void) {
 
 static void forward(void) {
     stream_t stream;
-    int slave, master, port, peer;
+    int slave, master, port, peer = -1, attempt;
     char name[128], path[256];
     master = pty(name, sizeof(name), &slave);
-    port = free_port(SOCK_STREAM);
-    snprintf(path, sizeof(path), "%s:115200:8:n:1#%d", name, port);
     strinit(&stream);
-    CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
-    peer = connect_peer(port);
+    for (attempt = 0; attempt < 5; attempt++) {
+        struct sockaddr_in addr;
+        int error;
+        port = free_port(SOCK_STREAM);
+        snprintf(path, sizeof(path), "%s:115200:8:n:1#%d", name, port);
+        CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
+        addr = loopback(port);
+        peer = socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(peer >= 0);
+        if (connect(peer, (struct sockaddr*)&addr, sizeof(addr)) == 0) break;
+        error = errno;
+        close(peer);
+        peer = -1;
+        strclose(&stream);
+        /* openserial hides its nested TCP bind failure; refusal is the only
+         * observable allocation race for which this case retries a new port. */
+        CHECK(error == ECONNREFUSED);
+    }
+    CHECK(peer >= 0);
+    nonblocking(peer);
     /* Acceptance is driven by the same read that forwards the received bytes. */
     CHECK(write(master, "forwarded", 9) == 9);
     stream_bytes(&stream, "forwarded", 9);
@@ -171,5 +238,6 @@ int main(int argc, char** argv) {
         forward();
     else
         CHECK(0);
+    report_metrics();
     return 0;
 }

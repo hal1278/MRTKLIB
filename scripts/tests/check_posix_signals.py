@@ -20,6 +20,25 @@ def child_limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
+def ignored_signal(process, sig, loop_period):
+    """Observe five main-loop periods and, when available, exact disposition."""
+    status = Path(f"/proc/{process.pid}/status")
+    has_proc_status = status.exists()
+    process.send_signal(sig)
+    # This fixed wait proves absence of shutdown after the application has had
+    # at least five loop periods to consume any incorrectly set shutdown flag.
+    time.sleep(5 * loop_period)
+    require(process.poll() is None, f"{signal.Signals(sig).name} ended the process")
+    if has_proc_status:
+        match = re.search(r"^SigIgn:\s*([0-9a-fA-F]+)$", status.read_text(), re.MULTILINE)
+        require(match is not None, "process status has no SigIgn mask")
+        require(int(match[1], 16) & (1 << (sig - 1)), f"{signal.Signals(sig).name} is not SIG_IGN")
+    print(
+        f"U23_SIGNAL ignored={signal.Signals(sig).name} periods=5 "
+        f"proc_checked={int(has_proc_status)}"
+    )
+
+
 def normal_run(server, sig):
     """Check the normal signal path, including trace and saved navigation."""
     server.process.send_signal(sig)
@@ -48,8 +67,8 @@ def run_case(args, sig):
 
         wait_for(running, "running pipeline")
         if sig in (signal.SIGHUP, signal.SIGPIPE):
-            server.process.send_signal(sig)
-            # A reply after kill proves that ignored signals leave a usable process.
+            # mrtk_run's main loop sleeps 100 ms (rtkrcv.c:1907-1910).
+            ignored_signal(server.process, sig, 0.1)
             require(running(), "ignored signal stopped run")
             require(server.process.poll() is None, "ignored signal killed run")
             normal_run(server, signal.SIGTERM)
@@ -117,7 +136,9 @@ def relay_case(args, sig):
         target = directory / "output.bin"
         alive_until(process, lambda: target.read_bytes() == b"before signal\r\n", "relay output")
         if sig in (signal.SIGHUP, signal.SIGPIPE):
-            process.send_signal(sig)
+            # mrtk_relay sleeps dispint ms; this command uses -d 10
+            # (str2str.c:393-403), so observe at least 50 ms before new work.
+            ignored_signal(process, sig, 0.01)
             process.stdin.write(b"after signal\n")
             process.stdin.flush()
             alive_until(
@@ -148,10 +169,10 @@ def cssr_case(args, sig):
             process, lambda: b"Running (Ctrl-C to stop)...\n" in output(directory), "CSSR ready"
         )
         if sig == signal.SIGPIPE:
-            process.send_signal(sig)
+            # Idle SBF with no position takes sleepms(100) on each main-loop
+            # iteration (cssr2rtcm3.c:1741-1744), so observe at least 500 ms.
+            ignored_signal(process, sig, 0.1)
             require(process.poll() is None, "SIGPIPE killed CSSR")
-            # The subsequent zero exit and shutdown summary prove execution
-            # continued through the normal main loop after the ignored signal.
             sig = signal.SIGTERM
         process.send_signal(sig)
         # pinned current behaviour: CSSR has no SIGHUP or SIGUSR2 handler.

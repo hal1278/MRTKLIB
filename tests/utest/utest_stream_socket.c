@@ -13,10 +13,28 @@ static void drive_state(stream_t* stream, int state, const char* message) {
     }
 }
 
+static void drive_connected(stream_t* stream, const activity_t* activity, const char* message) {
+    uint8_t byte;
+    char text[MAXSTRMSG];
+    double end = now_ms() + 5000;
+    while (1) {
+        status_observation_t observed;
+        errno = 0;
+        CHECK(strread(stream, &byte, 1) == 0);
+        observed = observe_status(stream, text, 0);
+        if ((observed.state == 2 || observed.state == 3) && !strcmp(text, message)) {
+            check_connected_state(observed, activity);
+            return;
+        }
+        poll_pause(end);
+    }
+}
+
 static void server(void) {
     stream_t stream, other;
     int port, a, b;
     char path[64], message[MAXSTRMSG];
+    activity_t activity;
     strinit(&stream);
     strinit(&other);
     port = open_server(&stream, STR_TCPSVR);
@@ -28,27 +46,27 @@ static void server(void) {
     matches(message, "^bind error \\([0-9]+\\) : [0-9]+$");
     strclose(&other);
     a = connect_peer(port);
-    drive_state(&stream, initial_connected_state(), "127.0.0.1");
+    drive_connected(&stream, NULL, "127.0.0.1");
     CHECK(write(a, "first", 5) == 5);
-    stream_bytes(&stream, "first", 5);
-    status(&stream, 3, "127.0.0.1");
-    CHECK(strwrite(&stream, (uint8_t*)"one", 3) == 3);
+    activity = stream_bytes(&stream, "first", 5);
+    connected_status(&stream, &activity, "127.0.0.1", NULL);
+    activity = timed_write(&stream, "one", 3);
     fd_bytes(a, "one", 3);
     b = connect_peer(port);
-    drive_state(&stream, 2, "2 clients");
+    drive_connected(&stream, &activity, "2 clients");
     CHECK(write(b, "second", 6) == 6);
-    stream_bytes(&stream, "second", 6);
+    activity = stream_bytes(&stream, "second", 6);
     /* The return is the maximum sent to one peer, not the sum. */
-    CHECK(strwrite(&stream, (uint8_t*)"both", 4) == 4);
+    activity = timed_write(&stream, "both", 4);
     fd_bytes(a, "both", 4);
     fd_bytes(b, "both", 4);
     close(a);
-    drive_state(&stream, 2, "127.0.0.1");
+    drive_connected(&stream, &activity, "127.0.0.1");
     close(b);
     drive_state(&stream, 1, "waiting...");
     a = connect_peer(port);
     b = connect_peer(port);
-    drive_state(&stream, 2, "2 clients");
+    drive_connected(&stream, &activity, "2 clients");
     strclose(&stream);
     status(&stream, 0, "");
     peer_eof(a);
@@ -67,7 +85,7 @@ static void reuse(void) {
     strclose(&stream);
     CHECK(stropen(&stream, STR_TCPSVR, STR_MODE_RW, path));
     peer = connect_peer(port);
-    drive_state(&stream, initial_connected_state(), "127.0.0.1");
+    drive_connected(&stream, NULL, "127.0.0.1");
     CHECK(strwrite(&stream, (uint8_t*)"x", 1) == 1);
     fd_bytes(peer, "x", 1);
     strclose(&stream);
@@ -81,7 +99,7 @@ static void reuse(void) {
     strclose(&stream);
 }
 
-static int accept_client(int listener, stream_t* stream, int fresh, double* accepted) {
+static int accept_client(int listener, stream_t* stream, const activity_t* activity, uint32_t* accepted) {
     int peer;
     uint8_t byte;
     double end = now_ms() + 5000;
@@ -93,9 +111,9 @@ static int accept_client(int listener, stream_t* stream, int fresh, double* acce
         CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
         poll_pause(end);
     }
-    if (accepted) *accepted = now_ms();
+    if (accepted) *accepted = tickget();
     nonblocking(peer);
-    drive_state(stream, fresh ? initial_connected_state() : 2, "127.0.0.1");
+    drive_connected(stream, activity, "127.0.0.1");
     return peer;
 }
 
@@ -104,27 +122,46 @@ static void client(void) {
     char path[64];
     int port = 0, listener = bound_socket(SOCK_STREAM, &port), peer;
     uint8_t byte;
-    double disconnected, reconnected;
+    const uint32_t interval = 1000;
+    uint32_t before_detect, reconnected;
+    activity_t activity, waiting;
+    char message[MAXSTRMSG];
+    double end;
     CHECK(listen(listener, 5) == 0);
     snprintf(path, sizeof(path), "127.0.0.1:%d", port);
     strinit(&stream);
     CHECK(stropen(&stream, STR_TCPCLI, STR_MODE_RW, path));
     status(&stream, 0, "");
-    strsettimeout(&stream, 0, 100);
-    peer = accept_client(listener, &stream, 1, NULL);
+    strsettimeout(&stream, 0, interval);
+    peer = accept_client(listener, &stream, NULL, NULL);
     CHECK(write(peer, "input", 5) == 5);
-    stream_bytes(&stream, "input", 5);
-    status(&stream, 3, "127.0.0.1");
-    CHECK(strwrite(&stream, (uint8_t*)"output", 6) == 6);
+    activity = stream_bytes(&stream, "input", 5);
+    connected_status(&stream, &activity, "127.0.0.1", NULL);
+    activity = timed_write(&stream, "output", 6);
     fd_bytes(peer, "output", 6);
     close(peer);
-    drive_state(&stream, 0, "disconnected");
-    disconnected = now_ms();
+    end = now_ms() + 5000;
+    do {
+        errno = 0;
+        before_detect = tickget();
+        CHECK(strread(&stream, &byte, 1) == 0);
+        if (strstat(&stream, message) == 0) break;
+        poll_pause(end);
+    } while (1);
+    status(&stream, 0, "disconnected");
+    /* before_detect is a lower bound on discontcp's tdis. */
+    waiting.t0 = tickget();
     CHECK(strread(&stream, &byte, 1) == 0);
-    status(&stream, 1, "disconnected");
-    peer = accept_client(listener, &stream, 0, &reconnected);
-    /* Allow clock granularity, without a fixed sleep deciding success. */
-    CHECK(reconnected - disconnected >= 80);
+    waiting.t1 = tickget();
+    /* Check only when the whole read precedes even the earliest possible
+     * reconnect deadline; a stall inside the read can otherwise reconnect. */
+    if ((uint32_t)(waiting.t1 - before_detect) < interval) {
+        status(&stream, 1, "disconnected");
+    } else {
+        metrics.waiting_skipped++;
+    }
+    peer = accept_client(listener, &stream, &activity, &reconnected);
+    CHECK((uint32_t)(reconnected - before_detect) >= interval - 1);
     CHECK(write(peer, "again", 5) == 5);
     stream_bytes(&stream, "again", 5);
     close(peer);
@@ -156,7 +193,7 @@ static void capture_connect(void* arg, int level, const char* message) {
 static void refused(void) {
     stream_t stream;
     mrtk_ctx_t* ctx = mrtk_ctx_create();
-    int port = 0, reservation = bound_socket(SOCK_STREAM, &port), listener, peer, attempts = 0;
+    int port = 0, reservation = bound_socket(SOCK_STREAM, &port), listener, peer, attempts = 0, before_attempt = 0;
     char path[64], message[MAXSTRMSG];
     uint8_t byte;
     double end = now_ms() + 5000;
@@ -172,20 +209,25 @@ static void refused(void) {
     while (attempts < 2) {
         CHECK(strread(&stream, &byte, 1) == 0);
         if (strstat(&stream, message) == 0) {
-            /* pinned current behaviour: connect_nb does not check SO_ERROR.
-             * A refused connection can be called connected internally, then
-             * the same public read reports recv error instead of connect error. */
+            /* pinned current behaviour: direct connect errors have no success
+             * trace; the in-progress path ignores SO_ERROR, traces one false
+             * success, then reports a receive error in the same public read. */
             matches(message, "^(recv|connect) error \\([0-9]+\\)$");
+            if (!strncmp(message, "connect error", 13)) {
+                CHECK(false_connections - before_attempt == 0);
+                metrics.connect_error++;
+            } else {
+                CHECK(false_connections - before_attempt == 1);
+                metrics.recv_error++;
+            }
+            before_attempt = false_connections;
             attempts++;
         }
         poll_pause(end);
     }
-    /* The transient state is consumed inside strread; its level-3 public
-     * trace is the observable evidence of the false successful connect. */
-    CHECK(false_connections > 0);
     listener = reservation;
     CHECK(listen(listener, 5) == 0);
-    peer = accept_client(listener, &stream, 1, NULL);
+    peer = accept_client(listener, &stream, NULL, NULL);
     CHECK(write(peer, "recovered", 9) == 9);
     stream_bytes(&stream, "recovered", 9);
     strclose(&stream);
@@ -202,10 +244,11 @@ static void udp(void) {
     uint8_t bytes[64];
     char path[64];
     double end;
+    activity_t activity;
     strinit(&stream);
     strinit(&client);
     port = open_server(&stream, STR_UDPSVR);
-    status(&stream, initial_connected_state(), "");
+    connected_status(&stream, NULL, "", NULL);
     CHECK(strread(&stream, bytes, sizeof(bytes)) == 0);
     addr = loopback(port);
     CHECK(sendto(peer, "datagram", 8, 0, (struct sockaddr*)&addr, sizeof(addr)) == 8);
@@ -220,8 +263,8 @@ static void udp(void) {
     CHECK(n == 5 && memcmp(bytes, "01234", 5) == 0);
     CHECK(strread(&stream, bytes, sizeof(bytes)) == 0);
     CHECK(sendto(peer, "next", 4, 0, (struct sockaddr*)&addr, sizeof(addr)) == 4);
-    stream_bytes(&stream, "next", 4);
-    status(&stream, 3, "");
+    activity = stream_bytes(&stream, "next", 4);
+    connected_status(&stream, &activity, "", NULL);
     strclose(&stream);
     /* Both an omitted server address and an explicit IPv4 address are accepted. */
     snprintf(path, sizeof(path), "127.0.0.1:%d", port);
@@ -230,7 +273,7 @@ static void udp(void) {
     stream_bytes(&stream, "ip", 2);
     snprintf(path, sizeof(path), "127.0.0.1:%d", peer_port);
     CHECK(stropen(&client, STR_UDPCLI, STR_MODE_W, path));
-    status(&client, initial_connected_state(), "");
+    connected_status(&client, NULL, "", NULL);
     CHECK(strwrite(&client, (uint8_t*)"numeric", 7) == 7);
     fd_bytes(peer, "numeric", 7);
     strclose(&client);
@@ -259,5 +302,6 @@ int main(int argc, char** argv) {
         udp();
     else
         CHECK(0);
+    report_metrics();
     return 0;
 }

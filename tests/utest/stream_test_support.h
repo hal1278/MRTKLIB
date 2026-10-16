@@ -92,20 +92,114 @@ static inline void status(stream_t* stream, int expected, const char* message) {
 /* pinned current behaviour: a fresh stream has tact=0; the signed activity
  * check can mark it active when tickget's high bit is set (also on macOS's
  * wall-clock fallback). Do not assume a particular uptime or wall-clock phase. */
-static inline int initial_connected_state(void) { return (int)tickget() <= 200 ? 3 : 2; }
+static inline int initial_connected_state(uint32_t tick) { return (int)tick <= 200 ? 3 : 2; }
 
-static inline void stream_bytes(stream_t* stream, const void* expected, int length) {
+typedef struct {
+    uint32_t t0, t1;
+} activity_t;
+
+typedef struct {
+    int state;
+    uint32_t t2, t3;
+} status_observation_t;
+
+static struct {
+    unsigned activity_checks, activity_undecided, initial_checks, initial_undecided;
+    unsigned reopen_attempts, reopen_retries, waiting_skipped, connect_error, recv_error;
+} metrics;
+
+static inline void report_metrics(void) {
+    printf(
+        "U23_METRICS activity_checks=%u activity_undecided=%u initial_checks=%u initial_undecided=%u "
+        "reopen_attempts=%u reopen_retries=%u waiting_skipped=%u connect_error=%u recv_error=%u\n",
+        metrics.activity_checks, metrics.activity_undecided, metrics.initial_checks, metrics.initial_undecided,
+        metrics.reopen_attempts, metrics.reopen_retries, metrics.waiting_skipped, metrics.connect_error,
+        metrics.recv_error);
+}
+
+static inline status_observation_t observe_status(stream_t* stream, char* text, int extended) {
+    status_observation_t observed;
+    observed.t2 = tickget();
+    observed.state = extended ? strstatx(stream, text) : strstat(stream, text);
+    observed.t3 = tickget();
+    return observed;
+}
+
+/* An I/O timestamp lies in [t0,t1], and the status timestamp in [t2,t3].
+ * Scheduler stalls can make the two possible states indistinguishable; only
+ * require an exact state when the entire bracket establishes its age. */
+static inline int check_connected_state(status_observation_t observed, const activity_t* activity) {
+    int expected = 0;
+    CHECK(observed.state == 2 || observed.state == 3);
+    if (activity) {
+        metrics.activity_checks++;
+        if ((uint32_t)(observed.t3 - activity->t0) <= 200)
+            expected = 3;
+        else if ((uint32_t)(observed.t2 - activity->t1) > 200)
+            expected = 2;
+        else
+            metrics.activity_undecided++;
+    } else {
+        metrics.initial_checks++;
+        if (initial_connected_state(observed.t2) == initial_connected_state(observed.t3)) {
+            expected = initial_connected_state(observed.t2);
+        } else {
+            metrics.initial_undecided++;
+        }
+    }
+    if (expected && observed.state != expected) {
+        fprintf(stderr, "connected state: expected %d, got %d\n", expected, observed.state);
+        CHECK(observed.state == expected);
+    }
+    return expected;
+}
+
+static inline int connected_status(stream_t* stream, const activity_t* activity, const char* message, char* extended) {
+    char text[MAXSTRMSG], *filled = extended ? extended : text;
+    status_observation_t observed = observe_status(stream, filled, extended != NULL);
+    int decided = check_connected_state(observed, activity);
+    if (message) CHECK(strcmp(filled, message) == 0);
+    return decided;
+}
+
+static inline int recent_reopen_status(stream_t* stream, const activity_t* activity, const char* message,
+                                       char* extended) {
+    metrics.reopen_attempts++;
+    if (connected_status(stream, activity, message, extended) == 3) return 1;
+    metrics.reopen_retries++;
+    return 0;
+}
+
+static inline void require_recent_reopen(int attempt) {
+    if (attempt == 5) fprintf(stderr, "no decisive recent-activity reopen bracket in 5 attempts\n");
+    CHECK(attempt < 5);
+}
+
+static inline activity_t timed_write(stream_t* stream, const char* bytes, int length) {
+    activity_t activity;
+    activity.t0 = tickget();
+    CHECK(strwrite(stream, (uint8_t*)bytes, length) == length);
+    activity.t1 = tickget();
+    return activity;
+}
+
+static inline activity_t stream_bytes(stream_t* stream, const void* expected, int length) {
     uint8_t bytes[256];
     int total = 0, n;
+    activity_t activity = {0}, read_time;
     double end = now_ms() + 5000;
     CHECK(length <= (int)sizeof(bytes));
     while (total < length) {
+        read_time.t0 = tickget();
         n = strread(stream, bytes + total, length - total);
+        read_time.t1 = tickget();
         CHECK(n >= 0 && n <= length - total);
+        if (n > 0) activity = read_time;
         total += n;
         if (total < length) poll_pause(end);
     }
     CHECK(memcmp(bytes, expected, length) == 0);
+    return activity;
 }
 
 static inline void fd_bytes(int fd, const void* expected, int length) {
