@@ -535,8 +535,9 @@ set_tests_properties(utest_t_rinex4 PROPERTIES
 
 # ── Python-based comparison tool ─────────────────────────────────────────────
 find_package(Python3 COMPONENTS Interpreter)
-# Characterization tests of POSIX behaviour (design section 10).
-# Windows counterparts come with stage B.
+# Characterization tests of the POSIX stream and signal behaviour. Their
+# harness uses POSIX facilities (pseudo-terminals, pipes, signals), so they are
+# built only on POSIX systems; Windows needs its own tests.
 if(NOT WIN32)
     foreach(kind socket serial file)
         add_executable(utest_stream_${kind} ${_UTEST_DIR}/utest_stream_${kind}.c)

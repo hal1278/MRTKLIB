@@ -91,8 +91,9 @@ static void reuse(void) {
     strclose(&stream);
     peer_eof(peer);
     close(peer);
-    /* pinned current behaviour: SVR_REUSEADDR is not defined for mrtklib;
-     * the active close leaves TIME_WAIT and immediate reuse fails. */
+    /* known defect, to be fixed: SVR_REUSEADDR is defined only for the mrtk
+     * target, not for mrtklib, so SO_REUSEADDR is not set; the active close
+     * leaves TIME_WAIT and an immediate reopen of the port fails. */
     CHECK(!stropen(&stream, STR_TCPSVR, STR_MODE_RW, path));
     CHECK(strstat(&stream, message) == -1);
     matches(message, "^bind error \\([0-9]+\\) : [0-9]+$");
@@ -170,7 +171,8 @@ static void client(void) {
         double end = now_ms() + 5000;
         snprintf(expected, sizeof(expected), "recv error (%d)", EDOM);
         do {
-            /* pinned current behaviour: EOF's diagnostic uses ambient errno. */
+            /* known defect, to be fixed: the EOF message reads errno, which
+             * recv does not set at EOF, so an earlier error number shows. */
             errno = EDOM;
             CHECK(strread(&stream, &byte, 1) == 0);
             if (strstat(&stream, message) == 0) break;
@@ -209,9 +211,10 @@ static void refused(void) {
     while (attempts < 2) {
         CHECK(strread(&stream, &byte, 1) == 0);
         if (strstat(&stream, message) == 0) {
-            /* pinned current behaviour: direct connect errors have no success
-             * trace; the in-progress path ignores SO_ERROR, traces one false
-             * success, then reports a receive error in the same public read. */
+            /* pinned current behaviour (kept, only the message differs):
+             * direct connect errors have no success trace; the in-progress
+             * path ignores SO_ERROR, traces one false success, then reports a
+             * receive error in the same public read and reconnects. */
             matches(message, "^(recv|connect) error \\([0-9]+\\)$");
             if (!strncmp(message, "connect error", 13)) {
                 CHECK(false_connections - before_attempt == 0);
@@ -259,7 +262,8 @@ static void udp(void) {
         n = strread(&stream, bytes, 5);
         if (!n) poll_pause(end);
     } while (!n);
-    /* pinned current behaviour: POSIX recvfrom truncates and discards the tail. */
+    /* POSIX recvfrom truncates the datagram and discards the tail (Windows
+     * reports an error for such a datagram instead). */
     CHECK(n == 5 && memcmp(bytes, "01234", 5) == 0);
     CHECK(strread(&stream, bytes, sizeof(bytes)) == 0);
     CHECK(sendto(peer, "next", 4, 0, (struct sockaddr*)&addr, sizeof(addr)) == 4);

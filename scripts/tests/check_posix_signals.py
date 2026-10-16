@@ -40,7 +40,7 @@ def ignored_signal(process, sig):
         require(match is not None, "process status has no SigIgn mask")
         require(int(match[1], 16) & (1 << (sig - 1)), f"{signal.Signals(sig).name} is not SIG_IGN")
     print(
-        f"U23_SIGNAL ignored={signal.Signals(sig).name} wait={IGNORED_SIGNAL_WAIT} "
+        f"ignored signal: {signal.Signals(sig).name} wait={IGNORED_SIGNAL_WAIT} "
         f"proc_checked={int(has_proc_status)}"
     )
 
@@ -160,7 +160,8 @@ def relay_case(args, sig):
                 expected_data += b"after signal\n"
             require(target.read_bytes() == expected_data, "relay did not flush output")
         else:
-            # pinned current behaviour: relay has no SIGUSR2 handler.
+            # pinned current behaviour (kept, each command keeps its signal set):
+            # relay has no SIGUSR2 handler.
             require(b"stream server stop\n" not in output(directory), "unexpected normal shutdown")
 
 
@@ -176,7 +177,8 @@ def cssr_case(args, sig):
             require(process.poll() is None, "SIGPIPE killed CSSR")
             sig = signal.SIGTERM
         process.send_signal(sig)
-        # pinned current behaviour: CSSR has no SIGHUP or SIGUSR2 handler.
+        # pinned current behaviour (kept, each command keeps its signal set):
+        # CSSR has no SIGHUP or SIGUSR2 handler.
         expected = -sig if sig in (signal.SIGHUP, signal.SIGUSR2) else 0
         require(process.wait(timeout=10) == expected, f"CSSR exit was not {expected}")
         if expected == 0:
