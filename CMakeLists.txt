@@ -535,6 +535,45 @@ set_tests_properties(utest_t_rinex4 PROPERTIES
 
 # ── Python-based comparison tool ─────────────────────────────────────────────
 find_package(Python3 COMPONENTS Interpreter)
+# Characterization tests of POSIX behaviour (design section 10).
+# Windows counterparts come with stage B.
+if(NOT WIN32)
+    foreach(kind socket serial file)
+        add_executable(utest_stream_${kind} ${_UTEST_DIR}/utest_stream_${kind}.c)
+        target_compile_options(utest_stream_${kind} PRIVATE -std=c11)
+        target_compile_definitions(utest_stream_${kind} PRIVATE
+            _XOPEN_SOURCE=600 _DEFAULT_SOURCE=1 _DARWIN_C_SOURCE=1)
+        target_link_libraries(utest_stream_${kind} PRIVATE mrtklib pthread)
+    endforeach()
+    foreach(case server reuse client refused udp)
+        add_test(NAME utest_stream_socket_${case} COMMAND utest_stream_socket ${case})
+        set_tests_properties(utest_stream_socket_${case} PROPERTIES LABELS "utest;stream" TIMEOUT 15)
+    endforeach()
+    foreach(case settings io errors forward)
+        add_test(NAME utest_stream_serial_${case} COMMAND utest_stream_serial ${case})
+        set_tests_properties(utest_stream_serial_${case} PROPERTIES LABELS "utest;stream" TIMEOUT 15)
+    endforeach()
+    foreach(case stdin colon)
+        add_test(NAME utest_stream_file_${case} COMMAND utest_stream_file ${case})
+        set_tests_properties(utest_stream_file_${case} PROPERTIES LABELS "utest;stream" TIMEOUT 10)
+    endforeach()
+    foreach(command run relay cssr2rtcm3)
+        if(command STREQUAL "run" AND NOT MRTK_WITH_RPC)
+            continue()
+        endif()
+        set(_SIGNALS SIGINT SIGTERM SIGUSR2 SIGHUP SIGPIPE)
+        if(command STREQUAL "run")
+            list(APPEND _SIGNALS SIGSEGV)
+        endif()
+        foreach(sig IN LISTS _SIGNALS)
+            add_test(NAME signal_${command}_${sig}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/tests/check_posix_signals.py
+                        --mrtk $<TARGET_FILE:mrtk> ${command} ${sig})
+            set_tests_properties(signal_${command}_${sig} PROPERTIES LABELS "signal" TIMEOUT 30)
+        endforeach()
+    endforeach()
+endif()
+
 set(_COMPARE_POS      ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos.py)
 set(_COMPARE_POS_ABS  ${CMAKE_SOURCE_DIR}/scripts/tests/compare_pos_abs.py)
 set(_COMPARE_NMEA_ABS ${CMAKE_SOURCE_DIR}/scripts/tests/compare_nmea_abs.py)
