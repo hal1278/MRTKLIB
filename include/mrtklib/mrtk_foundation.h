@@ -324,6 +324,13 @@ typedef enum {
  * Platform-Dependent Lock / Thread Types
  *===========================================================================*/
 
+/* The thread and lock types are POSIX threads on every platform (winpthreads
+ * on Windows with MinGW-w64). Public structures such as rtksvr_t, stream_t and
+ * strsvr_t contain them, so a program that includes these headers needs
+ * <pthread.h>, and the structure layout depends on the platform's pthread
+ * implementation: it is not binary compatible across platforms or toolchains.
+ * MRTKLIB is a static library built together with its users and has no stable
+ * ABI. A build with MSVC would need these types to change. */
 #include <pthread.h>
 #define rtk_thread_t pthread_t
 #define rtk_lock_t pthread_mutex_t
