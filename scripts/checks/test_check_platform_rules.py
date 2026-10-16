@@ -81,6 +81,16 @@ class PlatformRulesTests(unittest.TestCase):
             [("src/example.c", 4, "conditional uses system macro __linux__")],
         )
 
+    def test_identifier_between_comment_and_backslash(self):
+        """Order comment newlines and later splices before locating identifiers."""
+        self.assertEqual(
+            self.check_source("#if /* a\n   */ defined(__linux__) \\\n   || defined(X)\n#endif\n"),
+            [
+                ("src/example.c", 2, "conditional uses system macro __linux__"),
+                ("src/example.c", 3, "conditional uses system macro X"),
+            ],
+        )
+
     def test_literals(self):
         """Ignore identifiers and comment markers in string and character literals."""
         self.assertEqual(

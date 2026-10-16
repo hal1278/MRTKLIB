@@ -17,6 +17,10 @@ int main(void) {
     } while ((uint32_t)(current - start) < 200);
 
     start = plat_tickget();
+    if ((uint32_t)(start - previous) > UINT32_C(0x80000000)) {
+        fprintf(stderr, "tick moved backwards\n");
+        return 1;
+    }
     plat_sleepms(100);
     uint32_t elapsed = plat_tickget() - start;
     if (elapsed == 0 || elapsed > UINT32_C(0x80000000)) {
