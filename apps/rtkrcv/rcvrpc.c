@@ -26,6 +26,7 @@
 
 #include "mrtklib/mrtk_trace.h"
 #include "mrtklib/mrtk_version.h"
+#include "plat_compat.h"
 #include "rcvjson.h"
 
 #define RPC_MESSAGE_MAX 65536
@@ -68,7 +69,7 @@ static int startup_error(const char* text) {
 }
 
 static int terminal_stderr(void) { return isatty(STDERR_FILENO); }
-static int remove_token_environment(void) { return unsetenv("MRTK_RPC_TOKEN") == 0; }
+static int remove_token_environment(void) { return plat_unsetenv("MRTK_RPC_TOKEN") == 0; }
 
 static int random_bytes(unsigned char* bytes, size_t size) {
     size_t offset = 0;

@@ -32,10 +32,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/types.h>
 
 #include "mrtklib/mrtk_trace.h"
+#include "plat_compat.h"
 
 /*============================================================================
  * Forward Declarations (resolved at link time from rtkcmn.c)
@@ -172,7 +171,7 @@ static int mkdir_r(const char* dir) {
             fclose(fp);
         }
     }
-    if (!mkdir(dir, 0777) || errno == EEXIST) {
+    if (!plat_mkdir(dir) || errno == EEXIST) {
         return 1;
     }
     trace(NULL, 2, "directory generation error: dir=%s\n", dir);
