@@ -15,6 +15,8 @@
  * raw bit decode and printf formatting match upstream exactly. Glue functions
  * used only for the positioning bank (set_cssr_bank_*, etc.) are replaced by
  * no-op stubs because they have no effect on the dumped CSV fields.
+ * For Windows, where long has 32 bits, timeget() passes a time_t to gmtime()
+ * and uint64_t masks are printed without %lx; the output is unchanged.
  *
  * SPDX-License-Identifier: BSD-2-Clause
  *----------------------------------------------------------------------------*/
