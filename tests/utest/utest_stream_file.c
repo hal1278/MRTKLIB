@@ -93,7 +93,18 @@ static void colon(void) {
         CHECK(strstr(extended, tagged ? "timetag = 1\n" : "timetag = 0\n"));
         CHECK(strstr(extended, path));
         activity = stream_bytes(&stream, "colon path", 10);
-        CHECK(strread(&stream, &byte, 1) == 0);
+        {
+            /* The replay reports "end" once its clock passes the last time
+             * tag, which can be a read or two after the data arrived. */
+            char message[MAXSTRMSG];
+            double end = now_ms() + 5000;
+            while (1) {
+                CHECK(strread(&stream, &byte, 1) == 0);
+                strstat(&stream, message);
+                if (!strcmp(message, "end")) break;
+                poll_pause(end);
+            }
+        }
         connected_status(&stream, &activity, "end", NULL);
         strclose(&stream);
     }
