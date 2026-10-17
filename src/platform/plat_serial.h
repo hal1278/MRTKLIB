@@ -59,6 +59,9 @@ int plat_serial_open(plat_serial_t** serial, const char* path, const plat_serial
  * @param[in] size Non-negative maximum byte count.
  * @return Bytes read (> 0), zero for no data, or a negative value on failure.
  *         Would-block and interrupted calls return zero.
+ * @note Windows uses overlapped I/O with separate read/write requests and a
+ *       device-owned 4096-byte read buffer. It polls completion without waiting;
+ *       a pending write cannot hold a read behind it.
  */
 int plat_serial_read(plat_serial_t* serial, void* buf, int size);
 
@@ -81,6 +84,12 @@ int plat_serial_write(plat_serial_t* serial, const void* buf, int size);
  * @note The port can be opened again immediately on return. POSIX closes
  *       directly; buffered output on Windows has a bounded drain before any
  *       remaining output is cancelled and discarded. No device worker survives.
+ * @note Windows stops draining after 1000 ms without progress or 10000 ms in
+ *       total, whichever comes first. Writes also have a 1000 ms driver timeout.
+ *       Cancellation and thread join finish before freeing storage. These
+ *       limits bound draining under flow control; Windows gives no hard time
+ *       bound for a driver to acknowledge cancellation or for scheduling:
+ *       https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
  */
 void plat_serial_close(plat_serial_t* serial);
 
