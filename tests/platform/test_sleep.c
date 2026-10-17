@@ -1,4 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+/* plat_sleepms() contract: a positive request sleeps about that long, zero or
+ * a negative value returns at once. The lower bound allows for the Windows
+ * timer resolution (about 15.6 ms by default). The upper bounds are checked on
+ * the shortest of five attempts so that a descheduled process does not fail;
+ * very heavy load can still exceed them, and an implementation that returns
+ * at once would pass only if every attempt were delayed past the lower bound. */
 #include <stdint.h>
 #include <stdio.h>
 
