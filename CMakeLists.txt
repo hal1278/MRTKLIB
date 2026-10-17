@@ -374,6 +374,31 @@ foreach(case tick sleep mkdir unsetenv)
     set_tests_properties(utest_platform_${case} PROPERTIES LABELS "utest;platform" TIMEOUT 5)
 endforeach()
 
+# Socket contracts build independently of the rest of the library.
+set(_PLATFORM_NET_TESTS net_open net_threads net_connect net_failure net_options net_refused)
+if(NOT WIN32)
+    list(APPEND _PLATFORM_NET_TESTS net_pending)
+endif()
+foreach(case IN LISTS _PLATFORM_NET_TESTS)
+    if(case MATCHES "^net_(options|refused|pending)$")
+        set(_PLATFORM_NET_SOURCE tests/platform/${MRTK_PLATFORM}/test_${case}.c)
+    else()
+        set(_PLATFORM_NET_SOURCE tests/platform/test_${case}.c)
+    endif()
+    add_executable(utest_platform_${case} ${_PLATFORM_NET_SOURCE})
+    set_target_properties(utest_platform_${case} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(utest_platform_${case} PRIVATE -std=c11)
+    target_include_directories(utest_platform_${case} PRIVATE
+        src/platform src/platform/${MRTK_PLATFORM} tests/platform)
+    target_link_libraries(utest_platform_${case} PRIVATE mrtk_platform)
+    add_test(NAME utest_platform_${case} COMMAND utest_platform_${case})
+    set_tests_properties(utest_platform_${case} PROPERTIES LABELS "utest;platform" TIMEOUT 15)
+endforeach()
+target_link_libraries(utest_platform_net_threads PRIVATE Threads::Threads pthread)
+if(NOT WIN32)
+    set_tests_properties(utest_platform_net_pending PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # ── Unit tests ───────────────────────────────────────────────────────────────
 set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
