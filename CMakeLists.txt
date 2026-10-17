@@ -57,8 +57,9 @@ endif()
 add_library(mrtk_platform OBJECT
     src/platform/${MRTK_PLATFORM}/compat.c
     src/platform/${MRTK_PLATFORM}/time.c
+    src/platform/${MRTK_PLATFORM}/net.c
 )
-target_include_directories(mrtk_platform PRIVATE src/platform)
+target_include_directories(mrtk_platform PRIVATE src/platform src/platform/${MRTK_PLATFORM})
 set_target_properties(mrtk_platform PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_compile_options(mrtk_platform PRIVATE -std=c11)
 
@@ -151,8 +152,8 @@ add_library(mrtklib STATIC
 add_dependencies(mrtklib mrtk_git_version_gen)
 set_source_files_properties(${MRTK_GIT_VERSION_C} PROPERTIES GENERATED TRUE)
 target_include_directories(mrtklib PUBLIC include ${CMAKE_BINARY_DIR}/include)
-target_include_directories(mrtklib PRIVATE src/platform)
-target_sources(mrtklib PRIVATE $<TARGET_OBJECTS:mrtk_platform>)
+target_include_directories(mrtklib PRIVATE src/platform src/platform/${MRTK_PLATFORM})
+target_link_libraries(mrtklib PRIVATE mrtk_platform)
 set_target_properties(mrtklib PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 # Override the global -ansi (= -std=c90) for this target: -std=c11 wins when placed after.
 target_compile_options(mrtklib PRIVATE -std=c11)
@@ -163,7 +164,7 @@ target_link_libraries(mrtklib PUBLIC m)
 find_package(Threads REQUIRED)
 target_link_libraries(mrtklib PUBLIC Threads::Threads)
 if(WIN32)
-    target_link_libraries(mrtklib PUBLIC ws2_32)
+    target_link_libraries(mrtk_platform INTERFACE ws2_32)
 endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(mrtklib PUBLIC rt)
@@ -304,7 +305,7 @@ set_source_files_properties(apps/rtkrcv/rcvcmd.c apps/rtkrcv/rcvevent.c apps/rtk
     apps/rtkrcv/rcvrpc.c apps/rtkrcv/rcvrpc_off.c PROPERTIES
     COMPILE_OPTIONS "$<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-std=c11>"
 )
-target_include_directories(mrtk PRIVATE apps/rtkrcv src/platform)
+target_include_directories(mrtk PRIVATE apps/rtkrcv src/platform src/platform/${MRTK_PLATFORM})
 target_compile_definitions(mrtk PRIVATE SVR_REUSEADDR)
 target_link_libraries(mrtk PRIVATE mrtklib pthread)
 if(MRTK_WITH_RPC)
@@ -366,7 +367,7 @@ foreach(case tick sleep mkdir unsetenv)
     add_executable(utest_platform_${case} tests/platform/test_${case}.c)
     set_target_properties(utest_platform_${case} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_compile_options(utest_platform_${case} PRIVATE -std=c11)
-    target_include_directories(utest_platform_${case} PRIVATE src/platform)
+    target_include_directories(utest_platform_${case} PRIVATE src/platform src/platform/${MRTK_PLATFORM})
     target_link_libraries(utest_platform_${case} PRIVATE mrtk_platform)
     add_test(NAME utest_platform_${case} COMMAND utest_platform_${case}
         ${CMAKE_CURRENT_BINARY_DIR}/platform_${case})
