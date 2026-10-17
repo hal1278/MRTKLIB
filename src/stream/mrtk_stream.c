@@ -25,30 +25,16 @@
 #include "mrtklib/mrtk_sol.h"
 #include "mrtklib/mrtk_sys.h"
 #include "mrtklib/mrtk_time.h"
-#include "mrtklib/mrtk_version.h"
-
-/* Forward declarations for functions in rtklib (resolved at link time) */
-#include <fcntl.h>
-#include <sys/select.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <unistd.h>
-#define __USE_MISC
-#ifndef CRTSCTS
-#define CRTSCTS 020000000000
-#endif
-#include <errno.h>
-#include <termios.h>
-
 #include "mrtklib/mrtk_trace.h"
+#include "mrtklib/mrtk_version.h"
 #include "ntrip_chunk.h"
 #include "plat_net.h"
+#include "plat_serial.h"
 #include "plat_stdio.h"
 
 /* constants -----------------------------------------------------------------*/
 
 #define TINTACT 200              /* period for stream active (ms) */
-#define SERIBUFFSIZE 4096        /* serial buffer size (bytes) */
 #define TIMETAGH_LEN 64          /* time tag file header length */
 #define MAXCLI 32                /* max client connection for tcp svr */
 #define MAXSTATMSG 32            /* max length of status message */
@@ -95,10 +81,6 @@ const char* formatstrs[32] = {                  /* stream format strings */
                               "SBAS",           /* 16 */
                               "NMEA 0183",      /* 17 */
                               NULL};
-
-/* macros --------------------------------------------------------------------*/
-
-#define dev_t int
 
 /* type definition -----------------------------------------------------------*/
 
@@ -148,10 +130,10 @@ typedef struct { /* tcp cilent type */
     int tirecon; /* reconnect interval (ms) (0:no reconnect) */
 } tcpcli_t;
 
-typedef struct {      /* serial control type */
-    dev_t dev;        /* serial device */
-    int error;        /* error state */
-    tcpsvr_t* tcpsvr; /* tcp server for received stream */
+typedef struct {        /* serial control type */
+    plat_serial_t* dev; /* serial device */
+    int error;          /* error state */
+    tcpsvr_t* tcpsvr;   /* tcp server for received stream */
 } serial_t;
 
 typedef struct {                /* ntrip control type */
@@ -244,52 +226,12 @@ static int fswapmargin = 30;                   /* file swap margin (s) */
 
 /* open serial ---------------------------------------------------------------*/
 static serial_t* openserial(const char* path, int mode, char* msg) {
-    const int br[] = {300,
-                      600,
-                      1200,
-                      2400,
-                      4800,
-                      9600,
-                      19200,
-                      38400,
-                      57600,
-                      115200,
-                      230400
-#ifdef B460800
-                      ,
-                      460800
-#endif
-#ifdef B921600
-                      ,
-                      921600
-#endif
-    };
+    const int br[] = {300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
     const int nbr = (int)(sizeof(br) / sizeof(br[0]));
     serial_t* serial;
-    int i, brate = 9600, bsize = 8, stopb = 1, tcp_port = 0;
+    int i, result, error, brate = 9600, bsize = 8, stopb = 1, tcp_port = 0;
     char *p, parity = 'N', dev[128], port[128], fctr[64] = "", path_tcp[32], msg_tcp[128];
-    const speed_t bs[] = {B300,
-                          B600,
-                          B1200,
-                          B2400,
-                          B4800,
-                          B9600,
-                          B19200,
-                          B38400,
-                          B57600,
-                          B115200,
-                          B230400
-#ifdef B460800
-                          ,
-                          B460800
-#endif
-#ifdef B921600
-                          ,
-                          B921600
-#endif
-    };
-    struct termios ios = {0};
-    int rw = 0;
+    plat_serial_params_t params;
     tracet(NULL, 3, "openserial: path=%s mode=%d\n", path, mode);
 
     if (!(serial = (serial_t*)calloc(1, sizeof(serial_t)))) {
@@ -320,40 +262,28 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     }
     parity = (char)toupper((int)parity);
 
-    sprintf(dev, "/dev/%.*s", (int)sizeof(port) - 6, port);
+    plat_serial_device_path(dev, sizeof(dev), port);
+    params.baud = brate;
+    params.bits = bsize;
+    params.parity = parity;
+    params.stop_bits = stopb;
+    params.rts_cts = !strcmp(fctr, "rts");
+    params.read = !!(mode & STR_MODE_R);
+    params.write = !!(mode & STR_MODE_W);
+    params.write_buffer = buffsize;
 
-    if ((mode & STR_MODE_R) && (mode & STR_MODE_W)) {
-        rw = O_RDWR;
-    } else if (mode & STR_MODE_R) {
-        rw = O_RDONLY;
-    } else if (mode & STR_MODE_W) {
-        rw = O_WRONLY;
-    }
-
-    if ((serial->dev = open(dev, rw | O_NOCTTY | O_NONBLOCK)) < 0) {
-        sprintf(msg, "%s open error (%d)", dev, errno);
-        tracet(NULL, 1, "openserial: %s dev=%s\n", msg, dev);
+    result = plat_serial_open(&serial->dev, dev, &params, &error);
+    if (result != 0) {
+        if (result == PLAT_SERIAL_UNSUPPORTED_RATE) {
+            sprintf(msg, "bitrate error (%d)", brate);
+            tracet(NULL, 1, "openserial: %s path=%s\n", msg, path);
+        } else {
+            sprintf(msg, "%s open error (%d)", dev, error);
+            tracet(NULL, 1, "openserial: %s dev=%s\n", msg, dev);
+        }
         free(serial);
         return NULL;
     }
-    tcgetattr(serial->dev, &ios);
-    ios.c_iflag = 0;
-    ios.c_oflag = 0;
-    ios.c_lflag = 0;    /* non-canonical */
-    ios.c_cc[VMIN] = 0; /* non-block-mode */
-    ios.c_cc[VTIME] = 0;
-    cfsetospeed(&ios, bs[i]);
-    cfsetispeed(&ios, bs[i]);
-    ios.c_cflag |= bsize == 7 ? CS7 : CS8;
-    if (parity == 'O') {
-        ios.c_cflag |= (PARENB | PARODD);
-    } else if (parity == 'E') {
-        ios.c_cflag |= PARENB;
-    }
-    ios.c_cflag |= stopb == 2 ? CSTOPB : 0;
-    ios.c_cflag |= !strcmp(fctr, "rts") ? CRTSCTS : 0;
-    tcsetattr(serial->dev, TCSANOW, &ios);
-    tcflush(serial->dev, TCIOFLUSH);
     sprintf(msg, "%s", dev);
     serial->tcpsvr = NULL;
 
@@ -362,17 +292,17 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
         sprintf(path_tcp, ":%d", tcp_port);
         serial->tcpsvr = opentcpsvr(path_tcp, msg_tcp);
     }
-    tracet(NULL, 3, "openserial: dev=%d\n", serial->dev);
+    tracet(NULL, 3, "openserial: dev=%d\n", plat_serial_id(serial->dev));
     return serial;
 }
 /* close serial --------------------------------------------------------------*/
 static void closeserial(serial_t* serial) {
-    tracet(NULL, 3, "closeserial: dev=%d\n", serial->dev);
+    tracet(NULL, 3, "closeserial: dev=%d\n", plat_serial_id(serial->dev));
 
     if (!serial) {
         return;
     }
-    close(serial->dev);
+    plat_serial_close(serial->dev);
     if (serial->tcpsvr) {
         closetcpsvr(serial->tcpsvr);
     }
@@ -382,14 +312,14 @@ static void closeserial(serial_t* serial) {
 static int readserial(serial_t* serial, uint8_t* buff, int n, char* msg) {
     char msg_tcp[128];
     int nr;
-    tracet(NULL, 4, "readserial: dev=%d n=%d\n", serial->dev, n);
+    tracet(NULL, 4, "readserial: dev=%d n=%d\n", plat_serial_id(serial->dev), n);
     if (!serial) {
         return 0;
     }
-    if ((nr = read(serial->dev, buff, n)) < 0) {
+    if ((nr = plat_serial_read(serial->dev, buff, n)) < 0) {
         return 0;
     }
-    tracet(NULL, 5, "readserial: exit dev=%d nr=%d\n", serial->dev, nr);
+    tracet(NULL, 5, "readserial: exit dev=%d nr=%d\n", plat_serial_id(serial->dev), nr);
 
     /* write received stream to tcp server port */
     if (serial->tcpsvr && nr > 0) {
@@ -401,15 +331,15 @@ static int readserial(serial_t* serial, uint8_t* buff, int n, char* msg) {
 static int writeserial(serial_t* serial, uint8_t* buff, int n, char* msg) {
     int ns = 0;
 
-    tracet(NULL, 3, "writeserial: dev=%d n=%d\n", serial->dev, n);
+    tracet(NULL, 3, "writeserial: dev=%d n=%d\n", plat_serial_id(serial->dev), n);
 
     if (!serial) {
         return 0;
     }
-    if (write(serial->dev, buff, n) < n) {
+    if (plat_serial_write(serial->dev, buff, n) < n) {
         serial->error = 1;
     }
-    tracet(NULL, 5, "writeserial: exit dev=%d ns=%d\n", serial->dev, ns);
+    tracet(NULL, 5, "writeserial: exit dev=%d ns=%d\n", plat_serial_id(serial->dev), ns);
     return ns;
 }
 /* get state serial ----------------------------------------------------------*/
@@ -424,7 +354,7 @@ static int statexserial(serial_t* serial, char* msg) {
     if (!state) {
         return 0;
     }
-    p += sprintf(p, "  dev     = %d\n", serial->dev);
+    p += sprintf(p, "  dev     = %d\n", plat_serial_id(serial->dev));
     p += sprintf(p, "  error   = %d\n", serial->error);
     return state;
 }
