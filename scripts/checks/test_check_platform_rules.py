@@ -25,6 +25,9 @@ class PlatformRulesTests(unittest.TestCase):
         exceptions = patch.object(rules, "EXCEPTIONS", {})
         exceptions.start()
         self.addCleanup(exceptions.stop)
+        socket_exceptions = patch.object(rules, "SOCKET_EXCEPTIONS", {})
+        socket_exceptions.start()
+        self.addCleanup(socket_exceptions.stop)
 
     def check_source(self, source, file="src/example.c"):
         """Write a source fixture and return its boundary violations."""
@@ -152,6 +155,75 @@ class PlatformRulesTests(unittest.TestCase):
                 ("include/example.h", 3, "public header includes nonstandard header windows.h"),
             ],
         )
+
+    def test_socket_platform_catalog(self):
+        """Reject every platform token, including option names and aliases."""
+        for name in sorted(rules.SOCKET_PLATFORM):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.check_source(f"{name};\n"),
+                    [("src/example.c", 1, f"shared code uses platform socket identifier {name}")],
+                )
+
+    def test_socket_headers(self):
+        """Reject socket system includes in both forms, but allow general headers."""
+        for header in sorted(rules.SOCKET_HEADERS):
+            for opening, closing in (("<", ">"), ('"', '"')):
+                with self.subTest(header=header, opening=opening):
+                    self.assertEqual(
+                        self.check_source(f"#include {opening}{header}{closing}\n"),
+                        [
+                            (
+                                "src/example.c",
+                                1,
+                                f"shared code includes socket header {header}; use plat_net.h",
+                            )
+                        ],
+                    )
+        self.assertEqual(
+            self.check_source(
+                '#include "plat_net.h"\n#include <sys/select.h>\n#include <sys/time.h>\n'
+            ),
+            [],
+        )
+
+    def test_socket_literals_comments_and_substrings(self):
+        """Mask comments and literals and require complete identifier tokens."""
+        self.assertEqual(
+            self.check_source("/* socket */ \"socket\"; 'socket'; // closesocket\nmy_socket();\n"),
+            [],
+        )
+
+    def test_socket_continuation(self):
+        """Keep token diagnostics on their physical continuation line."""
+        self.assertEqual(
+            self.check_source("#define CREATE \\\n socket\n"),
+            [("src/example.c", 2, "shared code uses platform socket identifier socket")],
+        )
+
+    def test_socket_exceptions(self):
+        """Check token and include exceptions separately and report stale entries."""
+        exceptions = {
+            ("src/example.c", "socket"): "test",
+            ("src/example.c", "sys/socket.h"): "test",
+        }
+        with patch.object(rules, "SOCKET_EXCEPTIONS", exceptions):
+            self.assertEqual(self.check_source("#include <sys/socket.h>\nsocket();\n"), [])
+            self.assertEqual(
+                self.check_source('"socket"; /* sys/socket.h */\n'),
+                [
+                    ("src/example.c", 1, "stale socket exception for socket"),
+                    ("src/example.c", 1, "stale socket exception for sys/socket.h"),
+                ],
+            )
+
+    def test_socket_backends_and_tests_excluded(self):
+        """Backend and test files may use socket APIs directly."""
+        for backend in ("posix", "win32"):
+            (self.root / f"src/platform/{backend}/net.c").write_text("socket();\n")
+        (self.root / "tests").mkdir()
+        (self.root / "tests/test.c").write_text("socket();\n")
+        self.assertEqual(self.check_source(""), [])
 
 
 if __name__ == "__main__":

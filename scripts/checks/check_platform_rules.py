@@ -75,6 +75,52 @@ EXCEPTIONS = {
     ("src/stream/ntrip_chunk.h", "_WIN64"): "strncasecmp mapping",
 }
 
+# Platform rows of the socket catalog in docs/design/windows-platform-layer.md,
+# section 5.4: shared code calls the plat_sock_* functions instead.
+SOCKET_PLATFORM = {
+    "socket",
+    "closesocket",
+    "ioctlsocket",
+    "fcntl",
+    "SO_RCVTIMEO",
+    "SO_SNDTIMEO",
+    "SO_REUSEADDR",
+    "SO_ERROR",
+    "WSAStartup",
+    "WSACleanup",
+    "WSAGetLastError",
+    "WSASetLastError",
+    "FIONBIO",
+}
+SOCKET_HEADERS = {
+    "sys/socket.h",
+    "netinet/in.h",
+    "netinet/tcp.h",
+    "arpa/inet.h",
+    "netdb.h",
+    "winsock2.h",
+    "ws2tcpip.h",
+}
+# Exact tokens and includes; each entry is checked for staleness independently.
+SOCKET_EXCEPTIONS = {
+    ("apps/rtkrcv/rtkrcv.c", "socket"): "moves to console feature files",
+    ("apps/rtkrcv/rtkrcv.c", "SO_REUSEADDR"): "moves to console feature files",
+    ("apps/rtkrcv/rtkrcv.c", "arpa/inet.h"): "moves to console feature files",
+    ("apps/rtkrcv/rtkrcv.c", "netdb.h"): "moves to console feature files",
+    ("apps/rtkrcv/rtkrcv.c", "netinet/in.h"): "moves to console feature files",
+    ("apps/rtkrcv/rtkrcv.c", "netinet/tcp.h"): "moves to console feature files",
+    ("apps/rtkrcv/rtkrcv.c", "sys/socket.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "arpa/inet.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "netdb.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "netinet/in.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "netinet/tcp.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "sys/socket.h"): "moves to console feature files",
+    ("apps/rtkrcv/rcvrpc.c", "arpa/inet.h"): "moves with the RPC port",
+}
+# Direct socket calls are not enumerated here: the catalog in section 5.4 of
+# the design is the single list, and a new direct call is reviewed against it.
+# The script rejects the platform identifiers above and the socket includes.
+
 INCLUDE = re.compile(r'^\s*#\s*include\s*([<"])([^>"\n]+)[>"]')
 CONDITIONAL = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b(.*)", re.DOTALL)
 DEFINE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)")
@@ -167,7 +213,7 @@ def compiler_macros(compiler, headers):
 
 
 def check(root, compilers):
-    """Return violations of the macro, public-header and backend-parity rules."""
+    """Return violations of conditional, socket, public-header and parity rules."""
     sources = {
         path.relative_to(root).as_posix(): list(logical_lines(path.read_text()))
         for path in source_files(root)
@@ -186,6 +232,7 @@ def check(root, compilers):
 
     violations = []
     matches = set()
+    socket_matches = set()
     collisions = set()
     project_definitions = {
         match[1]
@@ -216,6 +263,34 @@ def check(root, compilers):
                         else:
                             message = f"conditional uses system macro {macro}"
                         violations.append((file, number + offset, message))
+            include = INCLUDE.match(line)
+            if include:
+                socket_identifiers = {include[2]} & SOCKET_HEADERS
+            else:
+                masked = LITERAL.sub(lambda match: " " * len(match[0]), line)
+                socket_identifiers = set(IDENTIFIER.findall(masked)) & SOCKET_PLATFORM
+            for identifier in sorted(socket_identifiers):
+                if (file, identifier) in SOCKET_EXCEPTIONS:
+                    socket_matches.add((file, identifier))
+                elif include:
+                    violations.append(
+                        (
+                            file,
+                            number,
+                            f"shared code includes socket header {identifier}; use plat_net.h",
+                        )
+                    )
+                else:
+                    for token in IDENTIFIER.finditer(masked):
+                        if token[0] == identifier:
+                            offset = bisect_right(continuations, token.start())
+                            violations.append(
+                                (
+                                    file,
+                                    number + offset,
+                                    f"shared code uses platform socket identifier {identifier}",
+                                )
+                            )
             if file.startswith("include/"):
                 include = INCLUDE.match(line)
                 if include and include[2] not in STANDARD_HEADERS | {"pthread.h"}:
@@ -236,6 +311,8 @@ def check(root, compilers):
                         )
     for file, macro in sorted(EXCEPTIONS.keys() - matches):
         violations.append((file, 1, f"stale conditional exception for {macro}"))
+    for file, identifier in sorted(SOCKET_EXCEPTIONS.keys() - socket_matches):
+        violations.append((file, 1, f"stale socket exception for {identifier}"))
     for macro in sorted(collisions & ALLOWED_PROJECT_MACROS.keys()):
         print(
             f"allowed project/system macro collision: {macro}: {ALLOWED_PROJECT_MACROS[macro]}",
