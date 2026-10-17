@@ -48,6 +48,8 @@ PLATFORM_MACROS = {
     "_MSC_VER",
     "__FreeBSD__",
     "__CYGWIN__",
+    "__MINGW32__",
+    "__MINGW64__",
     "_WIN32",
     "_WIN64",
     "__linux__",
@@ -157,13 +159,11 @@ def compiler_macros(compiler, headers):
     macros = {
         match[1] for match in re.finditer(r"^#define\s+([A-Za-z_]\w*)", combined.stdout, re.M)
     }
-    effective = (macros | PLATFORM_MACROS) - ALLOWED_COMPILER_MACROS
     print(
-        f"{compiler}: {len(macros)} collected macros, {len(effective)} checked macros, "
-        f"{len(available)}/{len(headers)} headers",
+        f"{compiler}: {len(macros)} collected macros, {len(available)}/{len(headers)} headers",
         file=sys.stderr,
     )
-    return effective
+    return macros
 
 
 def check(root, compilers):
@@ -181,6 +181,8 @@ def check(root, compilers):
     macros = set()
     for compiler in compilers:
         macros.update(compiler_macros(compiler, headers))
+    # The short list applies whichever compilers were probed.
+    macros = (macros | PLATFORM_MACROS) - ALLOWED_COMPILER_MACROS
 
     violations = []
     matches = set()

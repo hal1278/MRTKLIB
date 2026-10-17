@@ -38,6 +38,16 @@ class PlatformRulesTests(unittest.TestCase):
             [("src/example.c", 1, "conditional uses system macro __linux__")],
         )
 
+    def test_short_list_without_probe(self):
+        """Report Windows compiler names even when no probed compiler defines them."""
+        self.assertEqual(
+            self.check_source("#if defined(__MINGW32__) || defined(_WIN32)\n#endif\n"),
+            [
+                ("src/example.c", 1, "conditional uses system macro _WIN32"),
+                ("src/example.c", 1, "conditional uses system macro __MINGW32__"),
+            ],
+        )
+
     def test_defined(self):
         """Recognize both forms of the defined operator."""
         self.assertEqual(
