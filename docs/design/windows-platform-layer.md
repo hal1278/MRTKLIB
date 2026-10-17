@@ -151,38 +151,42 @@ Services that a stage has not ported yet are provided as stubs (section 4.2).
 src/platform/
   plat_compat.h       plat_mkdir, plat_unsetenv contracts (implemented)
   plat_time.h         plat_tickget, plat_sleepms contracts (implemented)
+  plat_net.h          socket primitive contracts (implemented)
   plat_*.h            remaining service contracts (planned)
   posix/
     compat.c          plat_mkdir, plat_unsetenv (implemented)
     time.c            plat_tickget, plat_sleepms (implemented)
     path.c            path splitting, directory creation
-    net.c             socket primitives
+    net.c             socket primitives (implemented on both backends)
     serial.c          serial device
     stdio.c           standard input, binary mode, terminal detection
     signal.c          shutdown requests, crash handler
     random.c          OS entropy
     file.c            64-bit seek and tell (stage B)
     proc.c            process launcher (stage B)
-    net_types.h       socket types and system headers, selected by include path
+    net_types.h       socket types and system headers (implemented on both backends)
   win32/
     (the same file names)
 ```
 
 - Both directories contain the same set of files. A missing Windows port is a
   stub file, never a missing file, so the file lists can be compared.
-- The implemented `compat.c` and `time.c` sources compile into the C11 OBJECT
+- The implemented `compat.c`, `time.c` and `net.c` sources compile into the C11 OBJECT
   library `mrtk_platform`. Its objects are included in the static `mrtklib`
-  archive through `target_sources`. Platform contract tests link only
+  archive by linking the OBJECT library with `target_link_libraries`. Platform
+  contract tests link only
   `mrtk_platform`, so they can build before the rest of the library is portable.
-  `src/platform` is a private include directory of `mrtk_platform`, `mrtklib`
+  `src/platform` and `src/platform/${MRTK_PLATFORM}` are private include
+  directories of `mrtk_platform`, `mrtklib`
   and `mrtk` (including the RPC adapter). The headers are not installed and are
   not included by public headers. Public `tickget()` and `sleepms()` remain in
   `src/core/mrtk_time.c` and delegate to the internal time functions.
 - Type definitions that differ (the socket handle type, `socklen_t`,
   `fd_set`) live in a per-OS header that the include path selects, so no
   header needs `#if` to choose them.
-- `plat_compat.h`, `plat_time.h`, `compat.c` and `time.c` are the implemented
-  names, and internal functions use the `plat_` prefix. The remaining files in
+- `plat_compat.h`, `plat_time.h`, `plat_net.h`, `compat.c`, `time.c`, `net.c`
+  and the two `net_types.h` headers are implemented; internal functions use
+  the `plat_` prefix. The remaining files in
   the tree are planned; their names are fixed as each service is implemented.
 
 ### 4.2 Stubs
@@ -197,7 +201,9 @@ silent failure.
 
 - One CMake variable selects the backend directory (`win32` when `WIN32` is
   true, `posix` otherwise).
-- Windows builds link `ws2_32` (sockets).
+- `mrtk_platform` declares an INTERFACE dependency on `ws2_32` on Windows.
+  CMake propagates OBJECT-library link dependencies (since 3.12) to consumers,
+  including `mrtklib` and the independently linked platform tests.
 - `mrtklib` declares its pthread dependency through `Threads::Threads` as a
   PUBLIC link dependency. The CLI and several test targets also retain their
   explicit `pthread` links.
@@ -293,7 +299,10 @@ closely than the `CRITICAL_SECTION` that older RTKLIB code used.
 Only thin primitives are wrapped; the TCP, UDP and NTRIP protocol code (about
 1,500 lines) stays shared. The table is the catalog of section 2.2 for
 sockets; "documented" rows are backed by the Microsoft documentation named in
-section 13, the other rows are confirmed in stage B (section 11).
+section 13. Native Windows platform tests confirm creation and initialization,
+close, last error, zero timeouts, the reuse no-op, successful non-blocking
+connection, immediate failure and refused-connection completion. Stream-level
+direct calls are checked once the library links on Windows in stage B.
 
 | API | Decision | Reason | Basis |
 |---|---|---|---|
@@ -303,16 +312,38 @@ section 13, the other rows are confirmed in stage B (section 11).
 | `select`, `FD_*` | direct | Every call watches one socket, so Winsock's `FD_SETSIZE` is not a limit; Winsock ignores the first argument | to confirm |
 | `setsockopt` with `SO_RCVBUF`, `SO_SNDBUF`, `TCP_NODELAY`, `SO_BROADCAST` | direct | Same form | to confirm |
 | `recvfrom` | direct, after a shared-code change | For a datagram longer than the buffer, Linux returns the truncated length while Winsock fills the buffer and fails with `WSAEMSGSIZE`. The UDP read therefore receives into a buffer of the maximum datagram size (65,507 bytes) and copies what fits into the caller's buffer; no datagram is longer than the receive buffer, and the result equals today's Linux behaviour (the excess is dropped) | documented |
-| non-blocking connect | platform | `fcntl` versus `ioctlsocket`, different error codes, and Winsock reports a failed non-blocking connect only in the exception set of `select` | documented |
-| socket creation | platform | Winsock must be initialized first (below) | documented |
-| close | platform | `close` versus `closesocket` | documented |
-| last error | platform | `errno` versus `WSAGetLastError()` | documented |
-| `SO_RCVTIMEO`, `SO_SNDTIMEO` | platform | `struct timeval` versus a `DWORD` in milliseconds | documented |
-| `SO_REUSEADDR` | platform | Different meaning on Windows (another process may bind the same port); the Windows backend does nothing | to confirm |
-| handle and address types | per-OS header | Types only | — |
+| non-blocking connect | platform: `plat_sock_connect_nb` | `fcntl` versus `ioctlsocket`, different error codes; Windows polls completion before calling `connect` again | confirmed on Windows: successful connection, immediate failure and non-blocking receive |
+| refused non-blocking connect | platform: `plat_sock_connect_nb` | Winsock reports failed completion through the exception set; poll before another `connect` can start a new attempt | confirmed on Windows: `WSAECONNREFUSED` after about two seconds, with the first and second calls in progress |
+| socket creation | platform: `plat_sock_open` | Winsock must be initialized first (below) | confirmed on Windows: first open, also from several threads |
+| close | platform: `plat_sock_close` | `close` versus `closesocket` | confirmed on Windows |
+| last error | platform: `plat_sock_error` | `errno` versus `WSAGetLastError()` | confirmed on Windows: immediate connect failure; initialization-failure path documented |
+| `SO_RCVTIMEO`, `SO_SNDTIMEO` | platform: `plat_sock_disable_timeouts` | `struct timeval` versus a `DWORD` in milliseconds | confirmed on Windows: both read back zero |
+| `SO_REUSEADDR` | platform: `plat_sock_reuse_addr` | Different meaning on Windows (another process may bind the same port); the Windows backend does nothing | confirmed on Windows: remains zero |
+| `AF_INET`, `AF_INET6`, `SOCK_STREAM`, `SOCK_DGRAM`, `SOL_SOCKET`, `IPPROTO_TCP`, `INADDR_ANY`; `sockaddr`, `sockaddr_in`, `sockaddr_in6`, `in_addr`, `in6_addr`, `hostent`, `socket_t`, `socklen_t`, `fd_set`, `timeval` | direct | Structural names supplied by the selected type header | to confirm |
+| handle and address types | per-OS `net_types.h` selected by include path | Types only; invalid handle is `(socket_t)-1`, including Windows `INVALID_SOCKET` | — |
 
 - Starting a non-blocking connection returns "connected", "in progress" or
-  "failed". The POSIX backend keeps today's behaviour exactly.
+  "failed" (`PLAT_CONNECT_DONE = 1`, `PLAT_CONNECT_IN_PROGRESS = 0`,
+  `PLAT_CONNECT_FAILED = -1`). The same socket is polled on later calls, and
+  is left non-blocking. The POSIX backend keeps today's behaviour exactly:
+  `fcntl`, repeated `connect`, and zero-timeout `select` on read and write,
+  without `SO_ERROR`. A refused attempt may therefore appear done before the
+  first receive or send fails.
+- The Windows backend first polls write and exception sets with zero-timeout
+  `select`: write completes, exception reads `SO_ERROR`, publishes it with
+  `WSASetLastError`, and fails. Only when neither is ready does it enable
+  `FIONBIO` with `ioctlsocket` and call `connect`, then poll again.
+  `WSAEISCONN` completes; `WSAEWOULDBLOCK`, `WSAEALREADY` and `WSAEINVAL` mean
+  pending. Other failures preserve their Winsock error. Calling `connect`
+  after an attempt has failed starts a new attempt, so calling it before
+  checking completion can hide a refusal indefinitely. If failure happens
+  between the first poll and the call, it is reported one attempt later.
+  Windows retries a refused loopback connection before reporting it: a native
+  measurement observed `WSAECONNREFUSED` after 2.06 seconds, and the native
+  platform test reports it after 2.0 to 2.1 seconds. Success, immediate
+  failure, refusal, initialization (also from several threads), close, error
+  retrieval, timeout values and the reuse no-op have passed native platform
+  tests.
 - The shared `accept_nb()` returns "no pending connection" as the socket value
   0, which is not a safe sentinel for a socket handle. Returning a status and
   the socket separately is a change of shared code; because it also changes
@@ -320,7 +351,11 @@ section 13, the other rows are confirmed in stage B (section 11).
   change (section 2.3).
 
 **Winsock initialization.** The socket-creation function initializes Winsock
-once (thread-safe, idempotent). The RPC option checks call `inet_pton` before
+once after success, using `InitOnceExecuteOnce` without a pthread dependency.
+A failed `WSAStartup(MAKEWORD(2, 2), ...)` returns its code through a
+thread-local initialization error, read by `plat_sock_error`; the next platform
+socket operation clears that override, and a later open retries initialization.
+The RPC option checks call `inet_pton` before
 any socket exists, and the documentation of `inet_pton` does not say whether
 Winsock must be initialized first. This is checked in stage B (section 11); if
 it is needed, the same initialization is also exposed on its own and called
@@ -506,7 +541,7 @@ terminal device with termios and raw descriptors. It becomes a feature (section
 |---|---|
 | Conditional macros | Shared code contains no conditional compilation on a macro that the system headers or the compiler of a supported toolchain define. The set of such macros is collected from the toolchains themselves (`-dM -E` over the system headers that the shared code includes, on Linux and on the UCRT64 cross toolchain), plus a short list of platform and compiler names that applies whichever compilers were probed: those of platforms that are not built (`__APPLE__`, `__MACH__`, `_MSC_VER`, `__FreeBSD__`, `__CYGWIN__`) and the main names of the supported ones (`_WIN32`, `_WIN64`, `__MINGW32__`, `__MINGW64__`, `__linux__`, `__unix__`), so that a run with only the host compiler still catches them. Compiler macros used on purpose (`__GNUC__`, `__clang__`, `__cplusplus`) are listed as allowed. Headers of external libraries (CivetWeb, yyjson) are not part of the probe. Checking names alone was rejected: the inventory found OS conditionals (`CLOCK_MONOTONIC_RAW`, `B460800`, `CRTSCTS`) that no list of OS names would contain |
 | Public headers | Public headers include no OS header except `<pthread.h>` |
-| Direct calls | Shared code calls only the OS functions and options listed as "direct" in the catalog of section 2.2 (sockets first, section 5.4) |
+| Direct calls | For sockets, rejects the identifiers of the platform rows of section 5.4 and direct includes of the socket system headers (exceptions below). The direct calls themselves are not listed in the script: the catalog of section 5.4 is the single list, and adding a direct call means adding a row there and having it reviewed (section 2.2) |
 | Cross build | The MinGW-w64 UCRT64 cross build compiles and links `mrtk.exe` |
 | Backend parity | `src/platform/posix/` and `src/platform/win32/` contain the same file names |
 
@@ -525,6 +560,40 @@ moves its code:
 | `apps/rtkrcv/rcvcmd.c` | `_WIN32` | process launcher (stage B) |
 | `src/stream/ntrip_chunk.h` | `_WIN32`, `_WIN64` (maps `strncasecmp` for MSVC) | removed when MinGW is shown not to need it, or kept documented until an MSVC build |
 
+The socket direct-call check tokenizes shared code with comments and string
+and character literals masked, and splices continuations while retaining
+physical line numbers. It rejects these platform identifiers:
+`socket`, `closesocket`, `ioctlsocket`, `fcntl`, `SO_RCVTIMEO`, `SO_SNDTIMEO`,
+`SO_REUSEADDR`, `SO_ERROR`, `WSAStartup`, `WSACleanup`, `WSAGetLastError`,
+`WSASetLastError`, `FIONBIO`. `close` and `O_NONBLOCK` also serve files and the
+serial device, so they are not checked.
+
+It also rejects direct includes of `sys/socket.h`, `netinet/in.h`,
+`netinet/tcp.h`, `arpa/inet.h`, `netdb.h`, `winsock2.h`, and `ws2tcpip.h`;
+shared code includes `plat_net.h` instead. `sys/select.h` and `sys/time.h`
+remain allowed for standard input and other time users.
+
+The check does not enumerate the allowed direct calls. A complete allowlist
+would need either a second copy of the catalog plus name lists of every socket
+API, kept in step with the catalog, or an analysis of the declarations in the
+system headers, which is not reliable because the Windows headers pull in
+unrelated services through `windows.h`. A new direct call whose meaning
+differs on Windows is therefore caught by review against the catalog and by the
+Windows tests, not by this script.
+
+Socket exceptions are exact file/token or file/header pairs; unused entries
+are errors, independently of conditional exceptions:
+
+| File | Identifiers or headers | Removed with |
+|---|---|---|
+| `apps/rtkrcv/rtkrcv.c` | `socket`, `SO_REUSEADDR`; `arpa/inet.h`, `netdb.h`, `netinet/in.h`, `netinet/tcp.h`, `sys/socket.h` | console feature files |
+| `apps/rtkrcv/vt.c` | `arpa/inet.h`, `netdb.h`, `netinet/in.h`, `netinet/tcp.h`, `sys/socket.h` | console feature files |
+| `apps/rtkrcv/rcvrpc.c` | `arpa/inet.h` | RPC port (stage B) |
+
+The stream source needs no socket exception. Its `fcntl.h`, `termios.h`,
+`__USE_MISC` and `CRTSCTS` stay with the serial device; `sys/select.h`,
+`sys/time.h` and `unistd.h` still serve standard input or file/device I/O.
+
 ### 7.3 Where the checks run
 
 The checks run locally first, together with the test suite, before a change is
@@ -542,7 +611,8 @@ python3 scripts/checks/check_platform_rules.py --cc cc \
 The script collects macros from each compiler's available system headers,
 prints violations as `file:line: message`, and exits with status 1 for any
 violation or failed macro collection (0 otherwise). It also rejects stale
-conditional exceptions, checks public includes against C11 plus `pthread.h`,
+conditional and socket exceptions, enforces the socket token/include boundary,
+checks public includes against C11 plus `pthread.h`,
 and compares backend file names. It is not registered as a ctest test.
 
 Run the checker self-tests with Python's standard library only (no compiler
@@ -582,9 +652,16 @@ cost.
 
 | Stage | Content | Build | Supported on Windows |
 |---|---|---|---|
-| A | Class 2a fixes; layer skeleton with stubs; `compat`, time and path services; UTF-8 manifest; the checks of section 7; POSIX-only tests built only on POSIX (section 10) | `MRTK_WITH_RPC=OFF`, `MRTK_WITH_CONSOLE=OFF` | `post`, `convert`, `ssr2osr`, `ssr2obs`, `bias`, `dump`, `l6extract` |
-| B | Sockets (including the UDP read buffer), serial, standard input, terminal detection, shutdown requests, entropy and environment, the process launcher, 64-bit file positions; tests that drive `mrtk run` through RPC | RPC on | `mrtk run` driven by RPC |
+| A | Class 2a fixes; layer skeleton with stubs; `compat`, time and path services; socket primitives in both backends; UTF-8 manifest; the checks of section 7; POSIX-only tests built only on POSIX (section 10) | `MRTK_WITH_RPC=OFF`, `MRTK_WITH_CONSOLE=OFF` | `post`, `convert`, `ssr2osr`, `ssr2obs`, `bias`, `dump`, `l6extract` |
+| B | Socket follow-ups listed below, serial, standard input, terminal detection, shutdown requests, entropy and environment, the process launcher, 64-bit file positions; tests that drive `mrtk run` through RPC | RPC on | `mrtk run` driven by RPC |
 | C | Console close handling with clean-up; remaining relay needs | RPC on | `relay`, `cssr2rtcm3` |
+
+Socket primitives are implemented on both backends in stage A; no socket
+stub is used. Stage B retains the maximum-size UDP read buffer, changing
+`accept_nb()`'s "0 = no connection" sentinel as its own change, checking
+`inet_pton` before Winsock initialization in RPC, running the stream-level
+socket tests once the library links on Windows, and fixing the `%d` trace
+format for 64-bit socket handles.
 
 In stage A, `run`, `relay` and `cssr2rtcm3` are linked but documented as
 unsupported; there is no special refusal at dispatch time. A service that is
@@ -624,6 +701,19 @@ works.
   trace sink tests run on Windows, which also exercises winpthreads early; the
   command-event test follows the stage B process launcher, which replaces the
   interim decoding of wait statuses that the test checks today.
+- **Socket platform tests (stage A):** TCP/UDP open and close without prior
+  initialization; simultaneous first opens from several threads; non-blocking
+  loopback connection with repeated polling and an empty receive; immediate
+  address-family failure. Per-OS tests read timeouts (`timeval` or `DWORD`),
+  check reuse enabled on POSIX and unchanged on Windows, and connect to a
+  closed ephemeral loopback port. POSIX pins the existing failed-or-done result;
+  Windows requires `WSAECONNREFUSED` within ten seconds and prints elapsed
+  time and whether the first and second calls stayed pending. POSIX fills a
+  loopback accept queue to require a second pending result, skipping only
+  when `tcp_abort_on_overflow` is enabled. No deterministic Windows pending
+  fixture is asserted separately. Every port is assigned by binding port zero.
+  Tests link only the platform objects (plus the thread test's pthread
+  dependency), have `utest;platform` labels and bounded ctest timeouts.
 - **On Windows, stage A:** a native MSYS2 UCRT64 build runs the C unit tests and
   the `post`-family regression tests, selected by label
   (`ctest -LE "realtime|console|rpc"`). The existing bash and Python tests are
@@ -656,7 +746,8 @@ works.
 
 ## 11. Items to confirm during implementation
 
-These statements are expected but not yet confirmed on Windows. The design is
+Outstanding statements are expected but not yet confirmed on Windows; completed
+checks are marked explicitly below. The design is
 re-checked against this list at the end of stage A and at the end of stage B:
 each item gets a verdict (confirmed, or changed with the change described). A
 decision is reopened only when a build or a test shows that it cannot work;
@@ -671,7 +762,9 @@ other findings go to future work.
 | A | The bash and Python tests run unchanged under MSYS2 |
 | A | The time service: monotonic tick on Windows |
 | B | The "to confirm" rows of the socket table (section 5.4), including `inet_pton` before Winsock initialization |
-| B | Failed non-blocking connections are reported through the exception set |
+| A | Socket creation with Winsock initialization (including simultaneous first opens), close, last error, zero timeouts and reuse doing nothing: confirmed by native platform tests |
+| A | Successful non-blocking connect and immediately failing connect: confirmed by native platform tests |
+| A | Failed non-blocking connections are reported through the exception set: confirmed by the native platform test (refusal reported after 2.0 to 2.1 s) |
 | B | Serial read and write without blocking, and reopening after close |
 | B | End of file on a pipe as standard input when the parent exits; Ctrl+C |
 | B | Terminal detection for a console, `NUL`, a pipe and mintty |

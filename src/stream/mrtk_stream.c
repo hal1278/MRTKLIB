@@ -37,16 +37,12 @@
 #ifndef CRTSCTS
 #define CRTSCTS 020000000000
 #endif
-#include <arpa/inet.h>
 #include <errno.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
 #include <termios.h>
 
 #include "mrtklib/mrtk_trace.h"
 #include "ntrip_chunk.h"
+#include "plat_net.h"
 
 /* constants -----------------------------------------------------------------*/
 
@@ -102,8 +98,6 @@ const char* formatstrs[32] = {                  /* stream format strings */
 /* macros --------------------------------------------------------------------*/
 
 #define dev_t int
-#define socket_t int
-#define closesocket close
 
 /* type definition -----------------------------------------------------------*/
 
@@ -935,29 +929,24 @@ static void decodetcppath(const char* path, char* addr, char* port, char* user, 
         sprintf(addr, "%.255s", p);
     }
 }
-/* get socket error ----------------------------------------------------------*/
-static int errsock(void) { return errno; }
-
 /* set socket option ---------------------------------------------------------*/
 static int setsock(socket_t sock, char* msg) {
     int bs = buffsize, mode = 1;
-    struct timeval tv = {0};
     tracet(NULL, 3, "setsock: sock=%d\n", sock);
 
-    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv)) == -1 ||
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv)) == -1) {
+    if (plat_sock_disable_timeouts(sock) == -1) {
         sprintf(msg, "sockopt error: notimeo");
-        tracet(NULL, 1, "setsock: setsockopt error 1 sock=%d err=%d\n", sock, errsock());
-        closesocket(sock);
+        tracet(NULL, 1, "setsock: setsockopt error 1 sock=%d err=%d\n", sock, plat_sock_error());
+        plat_sock_close(sock);
         return 0;
     }
     if (setsockopt(sock, SOL_SOCKET, SO_RCVBUF, (const char*)&bs, sizeof(bs)) == -1 ||
         setsockopt(sock, SOL_SOCKET, SO_SNDBUF, (const char*)&bs, sizeof(bs)) == -1) {
-        tracet(NULL, 1, "setsock: setsockopt error 2 sock=%d err=%d bs=%d\n", sock, errsock(), bs);
+        tracet(NULL, 1, "setsock: setsockopt error 2 sock=%d err=%d bs=%d\n", sock, plat_sock_error(), bs);
         sprintf(msg, "sockopt error: bufsiz");
     }
     if (setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const char*)&mode, sizeof(mode)) == -1) {
-        tracet(NULL, 1, "setsock: setsockopt error 3 sock=%d err=%d\n", sock, errsock());
+        tracet(NULL, 1, "setsock: setsockopt error 3 sock=%d err=%d\n", sock, plat_sock_error());
         sprintf(msg, "sockopt error: nodelay");
     }
     return 1;
@@ -975,28 +964,6 @@ static socket_t accept_nb(socket_t sock, struct sockaddr* addr, socklen_t* len) 
         return (socket_t)ret;
     }
     return accept(sock, addr, len);
-}
-/* non-block connect ---------------------------------------------------------*/
-static int connect_nb(socket_t sock, struct sockaddr* addr, socklen_t len) {
-    struct timeval tv = {0};
-    fd_set rs, ws;
-    int err, flag;
-
-    flag = fcntl(sock, F_GETFL, 0);
-    fcntl(sock, F_SETFL, flag | O_NONBLOCK);
-    if (connect(sock, addr, len) == -1) {
-        err = errsock();
-        if (err != EISCONN && err != EINPROGRESS && err != EALREADY) {
-            return -1;
-        }
-        FD_ZERO(&rs);
-        FD_SET(sock, &rs);
-        ws = rs;
-        if (select(sock + 1, &rs, &ws, NULL, &tv) == 0) {
-            return 0;
-        }
-    }
-    return 1;
 }
 /* non-block receive ---------------------------------------------------------*/
 static int recv_nb(socket_t sock, uint8_t* buff, int n) {
@@ -1031,16 +998,13 @@ static int send_nb(socket_t sock, uint8_t* buff, int n) {
 /* generate tcp socket -------------------------------------------------------*/
 static int gentcp(tcp_t* tcp, int type, char* msg) {
     struct hostent* hp;
-#ifdef SVR_REUSEADDR
-    int opt = 1;
-#endif
 
     tracet(NULL, 3, "gentcp: type=%d\n", type);
 
     /* generate socket */
-    if ((tcp->sock = socket(AF_INET, SOCK_STREAM, 0)) == (socket_t)-1) {
-        sprintf(msg, "socket error (%d)", errsock());
-        tracet(NULL, 1, "gentcp: socket error err=%d\n", errsock());
+    if ((tcp->sock = plat_sock_open(AF_INET, SOCK_STREAM, 0)) == (socket_t)-1) {
+        sprintf(msg, "socket error (%d)", plat_sock_error());
+        tracet(NULL, 1, "gentcp: socket error err=%d\n", plat_sock_error());
         tcp->state = -1;
         return 0;
     }
@@ -1056,12 +1020,12 @@ static int gentcp(tcp_t* tcp, int type, char* msg) {
 
 #ifdef SVR_REUSEADDR
         /* multiple-use of server socket */
-        setsockopt(tcp->sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+        plat_sock_reuse_addr(tcp->sock);
 #endif
         if (bind(tcp->sock, (struct sockaddr*)&tcp->addr, sizeof(tcp->addr)) == -1) {
-            sprintf(msg, "bind error (%d) : %d", errsock(), tcp->port);
-            tracet(NULL, 1, "gentcp: bind error port=%d err=%d\n", tcp->port, errsock());
-            closesocket(tcp->sock);
+            sprintf(msg, "bind error (%d) : %d", plat_sock_error(), tcp->port);
+            tracet(NULL, 1, "gentcp: bind error port=%d err=%d\n", tcp->port, plat_sock_error());
+            plat_sock_close(tcp->sock);
             tcp->state = -1;
             return 0;
         }
@@ -1069,8 +1033,8 @@ static int gentcp(tcp_t* tcp, int type, char* msg) {
     } else { /* client socket */
         if (!(hp = gethostbyname(tcp->saddr))) {
             sprintf(msg, "address error (%s)", tcp->saddr);
-            tracet(NULL, 1, "gentcp: gethostbyname error addr=%s err=%d\n", tcp->saddr, errsock());
-            closesocket(tcp->sock);
+            tracet(NULL, 1, "gentcp: gethostbyname error addr=%s err=%d\n", tcp->saddr, plat_sock_error());
+            plat_sock_close(tcp->sock);
             tcp->state = 0;
             tcp->tcon = ticonnect;
             tcp->tdis = tickget();
@@ -1087,7 +1051,7 @@ static int gentcp(tcp_t* tcp, int type, char* msg) {
 static void discontcp(tcp_t* tcp, int tcon) {
     tracet(NULL, 3, "discontcp: sock=%d tcon=%d\n", tcp->sock, tcon);
 
-    closesocket(tcp->sock);
+    plat_sock_close(tcp->sock);
     tcp->state = 0;
     tcp->tcon = tcon;
     tcp->tdis = tickget();
@@ -1125,10 +1089,10 @@ static void closetcpsvr(tcpsvr_t* tcpsvr) {
 
     for (i = 0; i < MAXCLI; i++) {
         if (tcpsvr->cli[i].state) {
-            closesocket(tcpsvr->cli[i].sock);
+            plat_sock_close(tcpsvr->cli[i].sock);
         }
     }
-    closesocket(tcpsvr->svr.sock);
+    plat_sock_close(tcpsvr->svr.sock);
     free(tcpsvr);
 }
 /* update tcp server ---------------------------------------------------------*/
@@ -1180,10 +1144,10 @@ static int accsock(tcpsvr_t* tcpsvr, char* msg) {
         return 0;
     }
     if ((sock = accept_nb(tcpsvr->svr.sock, (struct sockaddr*)&addr, &len)) == (socket_t)-1) {
-        err = errsock();
+        err = plat_sock_error();
         sprintf(msg, "accept error (%d)", err);
         tracet(NULL, 1, "accsock: accept error sock=%d err=%d\n", tcpsvr->svr.sock, err);
-        closesocket(tcpsvr->svr.sock);
+        plat_sock_close(tcpsvr->svr.sock);
         tcpsvr->svr.state = 0;
         return 0;
     }
@@ -1234,7 +1198,7 @@ static int readtcpsvr(tcpsvr_t* tcpsvr, uint8_t* buff, int n, char* msg) {
         }
 
         if ((nr = recv_nb(tcpsvr->cli[i].sock, buff, n)) == -1) {
-            if ((err = errsock())) {
+            if ((err = plat_sock_error())) {
                 tracet(NULL, 2, "readtcpsvr: recv error sock=%d err=%d\n", tcpsvr->cli[i].sock, err);
             }
             discontcp(&tcpsvr->cli[i], ticonnect);
@@ -1263,7 +1227,7 @@ static int writetcpsvr(tcpsvr_t* tcpsvr, uint8_t* buff, int n, char* msg) {
         }
 
         if ((ns = send_nb(tcpsvr->cli[i].sock, buff, n)) == -1) {
-            if ((err = errsock())) {
+            if ((err = plat_sock_error())) {
                 tracet(NULL, 2, "writetcpsvr: send error i=%d sock=%d err=%d\n", i, tcpsvr->cli[i].sock, err);
             }
             discontcp(&tcpsvr->cli[i], ticonnect);
@@ -1328,15 +1292,16 @@ static int consock(tcpcli_t* tcpcli, char* msg) {
         return 0;
     }
     /* non-block connect */
-    if ((stat = connect_nb(tcpcli->svr.sock, (struct sockaddr*)&tcpcli->svr.addr, sizeof(tcpcli->svr.addr))) == -1) {
-        err = errsock();
+    if ((stat = plat_sock_connect_nb(tcpcli->svr.sock, (struct sockaddr*)&tcpcli->svr.addr,
+                                     sizeof(tcpcli->svr.addr))) == PLAT_CONNECT_FAILED) {
+        err = plat_sock_error();
         sprintf(msg, "connect error (%d)", err);
         tracet(NULL, 2, "consock: connect error sock=%d err=%d\n", tcpcli->svr.sock, err);
-        closesocket(tcpcli->svr.sock);
+        plat_sock_close(tcpcli->svr.sock);
         tcpcli->svr.state = 0;
         return 0;
     }
-    if (!stat) { /* not connect */
+    if (stat == PLAT_CONNECT_IN_PROGRESS) { /* not connect */
         sprintf(msg, "connecting...");
         return 0;
     }
@@ -1373,7 +1338,7 @@ static tcpcli_t* opentcpcli(const char* path, char* msg) {
 static void closetcpcli(tcpcli_t* tcpcli) {
     tracet(NULL, 3, "closetcpcli: sock=%d\n", tcpcli->svr.sock);
 
-    closesocket(tcpcli->svr.sock);
+    plat_sock_close(tcpcli->svr.sock);
     free(tcpcli);
 }
 /* wait socket connect -------------------------------------------------------*/
@@ -1415,7 +1380,7 @@ static int readtcpcli(tcpcli_t* tcpcli, uint8_t* buff, int n, char* msg) {
     }
 
     if ((nr = recv_nb(tcpcli->svr.sock, buff, n)) == -1) {
-        if ((err = errsock())) {
+        if ((err = plat_sock_error())) {
             tracet(NULL, 2, "readtcpcli: recv error sock=%d err=%d\n", tcpcli->svr.sock, err);
             sprintf(msg, "recv error (%d)", err);
         } else {
@@ -1441,7 +1406,7 @@ static int writetcpcli(tcpcli_t* tcpcli, uint8_t* buff, int n, char* msg) {
     }
 
     if ((ns = send_nb(tcpcli->svr.sock, buff, n)) == -1) {
-        if ((err = errsock())) {
+        if ((err = plat_sock_error())) {
             tracet(NULL, 2, "writetcp: send error sock=%d err=%d\n", tcpcli->svr.sock, err);
             sprintf(msg, "send error (%d)", err);
         }
@@ -2368,7 +2333,7 @@ static void wait_ntripc(ntripc_t* ntripc, char* msg) {
         nmax = NTRIP_MAXRSP - ntripc->con[i].nb - 1;
 
         if ((n = recv_nb(ntripc->tcp->cli[i].sock, buff, nmax)) == -1) {
-            if ((err = errsock())) {
+            if ((err = plat_sock_error())) {
                 tracet(NULL, 2, "wait_ntripc: recv error sock=%d err=%d\n", ntripc->tcp->cli[i].sock, err);
             }
             discon_ntripc(ntripc, i);
@@ -2399,7 +2364,7 @@ static int readntripc(ntripc_t* ntripc, uint8_t* buff, int n, char* msg) {
         nr = recv_nb(ntripc->tcp->cli[i].sock, buff, n);
 
         if (nr < 0) {
-            if ((err = errsock())) {
+            if ((err = plat_sock_error())) {
                 tracet(NULL, 2, "readntripc: recv error i=%d sock=%d err=%d\n", i, ntripc->tcp->cli[i].sock, err);
             }
             discon_ntripc(ntripc, i);
@@ -2435,7 +2400,7 @@ static int writentripc(ntripc_t* ntripc, uint8_t* buff, int n, char* msg) {
                     break;
                 }
                 if (send_nb(ntripc->tcp->cli[i].sock, cbuf, cn) < cn) {
-                    if ((err = errsock())) {
+                    if ((err = plat_sock_error())) {
                         tracet(NULL, 2, "writentripc: send error i=%d err=%d\n", i, err);
                     }
                     discon_ntripc(ntripc, i);
@@ -2453,7 +2418,7 @@ static int writentripc(ntripc_t* ntripc, uint8_t* buff, int n, char* msg) {
             ns = send_nb(ntripc->tcp->cli[i].sock, buff, n);
 
             if (ns < n) {
-                if ((err = errsock())) {
+                if ((err = plat_sock_error())) {
                     tracet(NULL, 2, "writentripc: send error i=%d sock=%d err=%d\n", i, ntripc->tcp->cli[i].sock, err);
                 }
                 discon_ntripc(ntripc, i);
@@ -2510,13 +2475,13 @@ static udp_t* genudp(int type, int port, const char* saddr, char* msg) {
     udp->port = port;
     strcpy(udp->saddr, saddr);
 
-    if ((udp->sock = socket(AF_INET, SOCK_DGRAM, 0)) == (socket_t)-1) {
-        sprintf(msg, "socket error (%d)", errsock());
+    if ((udp->sock = plat_sock_open(AF_INET, SOCK_DGRAM, 0)) == (socket_t)-1) {
+        sprintf(msg, "socket error (%d)", plat_sock_error());
         return NULL;
     }
     if (setsockopt(udp->sock, SOL_SOCKET, SO_RCVBUF, (const char*)&bs, sizeof(bs)) == -1 ||
         setsockopt(udp->sock, SOL_SOCKET, SO_SNDBUF, (const char*)&bs, sizeof(bs)) == -1) {
-        tracet(NULL, 2, "genudp: setsockopt error sock=%d err=%d bs=%d\n", udp->sock, errsock(), bs);
+        tracet(NULL, 2, "genudp: setsockopt error sock=%d err=%d bs=%d\n", udp->sock, plat_sock_error(), bs);
         sprintf(msg, "sockopt error: bufsiz");
     }
     memset(&udp->addr, 0, sizeof(udp->addr));
@@ -2526,24 +2491,24 @@ static udp_t* genudp(int type, int port, const char* saddr, char* msg) {
     if (!udp->type) { /* udp server */
         udp->addr.sin_addr.s_addr = htonl(INADDR_ANY);
 #ifdef SVR_REUSEADDR
-        setsockopt(udp->sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+        plat_sock_reuse_addr(udp->sock);
 #endif
         if (bind(udp->sock, (struct sockaddr*)&udp->addr, sizeof(udp->addr)) == -1) {
-            tracet(NULL, 2, "genudp: bind error sock=%d port=%d err=%d\n", udp->sock, port, errsock());
-            sprintf(msg, "bind error (%d): %d", errsock(), port);
-            closesocket(udp->sock);
+            tracet(NULL, 2, "genudp: bind error sock=%d port=%d err=%d\n", udp->sock, port, plat_sock_error());
+            sprintf(msg, "bind error (%d): %d", plat_sock_error(), port);
+            plat_sock_close(udp->sock);
             free(udp);
             return NULL;
         }
     } else { /* udp client */
         if (!strcmp(saddr, "255.255.255.255") &&
             setsockopt(udp->sock, SOL_SOCKET, SO_BROADCAST, (const char*)&opt, sizeof(opt)) == -1) {
-            tracet(NULL, 2, "genudp: setsockopt error sock=%d err=%d\n", udp->sock, errsock());
+            tracet(NULL, 2, "genudp: setsockopt error sock=%d err=%d\n", udp->sock, plat_sock_error());
             sprintf(msg, "sockopt error: broadcast");
         }
         if (!(hp = gethostbyname(saddr))) {
             sprintf(msg, "address error (%s)", saddr);
-            closesocket(udp->sock);
+            plat_sock_close(udp->sock);
             free(udp);
             return NULL;
         }
@@ -2571,7 +2536,7 @@ static udp_t* openudpsvr(const char* path, char* msg) {
 static void closeudpsvr(udp_t* udpsvr) {
     tracet(NULL, 3, "closeudpsvr: sock=%d\n", udpsvr->sock);
 
-    closesocket(udpsvr->sock);
+    plat_sock_close(udpsvr->sock);
     free(udpsvr);
 }
 /* read udp server -----------------------------------------------------------*/
@@ -2628,7 +2593,7 @@ static udp_t* openudpcli(const char* path, char* msg) {
 static void closeudpcli(udp_t* udpcli) {
     tracet(NULL, 3, "closeudpcli: sock=%d\n", udpcli->sock);
 
-    closesocket(udpcli->sock);
+    plat_sock_close(udpcli->sock);
     free(udpcli);
 }
 /* write udp client -----------------------------------------------------------*/

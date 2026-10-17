@@ -1,4 +1,8 @@
 /* Public TCP/UDP API characterization, with independent POSIX peers. */
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/time.h>
+
 #include "stream_test_support.h"
 
 static void drive_state(stream_t* stream, int state, const char* message) {
@@ -290,6 +294,121 @@ static void udp(void) {
     close(peer);
 }
 
+/* Match local ports rather than relying on the private stream layout. A peer
+ * port distinguishes an accepted socket from its listening socket. Scans stop
+ * at FD_SETSIZE: a new socket gets the lowest free descriptor and this test
+ * opens few, and the stream code passes its sockets to select(), which POSIX
+ * defines only for descriptors below FD_SETSIZE. */
+static int stream_socket(int port, int peer_port) {
+    for (int fd = 0; fd < FD_SETSIZE; fd++) {
+        struct sockaddr_in local, peer;
+        socklen_t len = sizeof(local);
+        if (getsockname(fd, (struct sockaddr*)&local, &len) || local.sin_family != AF_INET ||
+            ntohs(local.sin_port) != port)
+            continue;
+        len = sizeof(peer);
+        int connected = getpeername(fd, (struct sockaddr*)&peer, &len) == 0;
+        if ((!peer_port && !connected) || (peer_port && connected && ntohs(peer.sin_port) == peer_port)) return fd;
+    }
+    CHECK(0);
+    return -1;
+}
+
+static int int_option(int fd, int level, int option) {
+    int value;
+    socklen_t len = sizeof(value);
+    CHECK(getsockopt(fd, level, option, &value, &len) == 0);
+    CHECK(len == sizeof(value));
+    return value;
+}
+
+static void socket_options(int fd, int reference, int tcp) {
+    CHECK(int_option(fd, SOL_SOCKET, SO_RCVBUF) == int_option(reference, SOL_SOCKET, SO_RCVBUF));
+    CHECK(int_option(fd, SOL_SOCKET, SO_SNDBUF) == int_option(reference, SOL_SOCKET, SO_SNDBUF));
+    if (tcp) {
+        struct timeval timeout;
+        socklen_t len = sizeof(timeout);
+        CHECK(getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, &len) == 0);
+        CHECK(timeout.tv_sec == 0 && timeout.tv_usec == 0);
+        len = sizeof(timeout);
+        CHECK(getsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, &len) == 0);
+        CHECK(timeout.tv_sec == 0 && timeout.tv_usec == 0);
+        CHECK(int_option(fd, IPPROTO_TCP, TCP_NODELAY) == 1);
+    }
+}
+
+static void options(void) {
+    stream_t server, client, udp_server, broadcast;
+    int size = 32768, settings[] = {10000, 10000, 1000, size, 30, 0, 0, 0};
+    int tcp_ref = socket(AF_INET, SOCK_STREAM, 0), udp_ref = socket(AF_INET, SOCK_DGRAM, 0);
+    int port, udp_port, listener, peer, peer_port = 0, fd;
+    char path[64];
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    CHECK(tcp_ref >= 0 && udp_ref >= 0);
+    strsetopt(settings);
+    CHECK(setsockopt(tcp_ref, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0);
+    CHECK(setsockopt(tcp_ref, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)) == 0);
+    CHECK(setsockopt(udp_ref, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) == 0);
+    CHECK(setsockopt(udp_ref, SOL_SOCKET, SO_SNDBUF, &size, sizeof(size)) == 0);
+    strinit(&server);
+    strinit(&client);
+    strinit(&udp_server);
+    strinit(&broadcast);
+    port = open_server(&server, STR_TCPSVR);
+    fd = stream_socket(port, 0);
+    socket_options(fd, tcp_ref, 1);
+    CHECK(int_option(fd, SOL_SOCKET, SO_REUSEADDR) == 0);
+    peer = connect_peer(port);
+    CHECK(getsockname(peer, (struct sockaddr*)&addr, &len) == 0);
+    peer_port = ntohs(addr.sin_port);
+    drive_connected(&server, NULL, "127.0.0.1");
+    socket_options(stream_socket(port, peer_port), tcp_ref, 1);
+    strclose(&server);
+    close(peer);
+
+    peer_port = 0;
+    listener = bound_socket(SOCK_STREAM, &peer_port);
+    CHECK(listen(listener, 5) == 0);
+    snprintf(path, sizeof(path), "127.0.0.1:%d", peer_port);
+    CHECK(stropen(&client, STR_TCPCLI, STR_MODE_RW, path));
+    peer = accept_client(listener, &client, NULL, NULL);
+    len = sizeof(addr);
+    CHECK(getpeername(peer, (struct sockaddr*)&addr, &len) == 0);
+    socket_options(stream_socket(ntohs(addr.sin_port), peer_port), tcp_ref, 1);
+    strclose(&client);
+    close(peer);
+    close(listener);
+
+    udp_port = open_server(&udp_server, STR_UDPSVR);
+    fd = stream_socket(udp_port, 0);
+    socket_options(fd, udp_ref, 0);
+    CHECK(int_option(fd, SOL_SOCKET, SO_REUSEADDR) == 0);
+    snprintf(path, sizeof(path), "255.255.255.255:%d", udp_port);
+    if (stropen(&broadcast, STR_UDPCLI, STR_MODE_W, path)) {
+        /* The client socket is not bound until it sends, and sending to the
+         * broadcast address needs a non-loopback route, so find the unbound
+         * datagram socket instead. The reference socket is unbound too but has
+         * no broadcast option. */
+        int found = 0;
+        for (int candidate = 0; candidate < FD_SETSIZE; candidate++) {
+            len = sizeof(addr);
+            if (getsockname(candidate, (struct sockaddr*)&addr, &len) || addr.sin_family != AF_INET || addr.sin_port)
+                continue;
+            if (int_option(candidate, SOL_SOCKET, SO_TYPE) == SOCK_DGRAM &&
+                int_option(candidate, SOL_SOCKET, SO_BROADCAST) == 1)
+                found++;
+        }
+        CHECK(found == 1);
+    } else {
+        puts("SKIP broadcast option: system refused to create the broadcast stream");
+    }
+    strclose(&broadcast);
+    strclose(&udp_server);
+    close(tcp_ref);
+    close(udp_ref);
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     signal(SIGPIPE, SIG_IGN);
@@ -302,6 +421,8 @@ int main(int argc, char** argv) {
         client();
     else if (!strcmp(argv[1], "refused"))
         refused();
+    else if (!strcmp(argv[1], "options"))
+        options();
     else if (!strcmp(argv[1], "udp"))
         udp();
     else
