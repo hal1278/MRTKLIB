@@ -43,6 +43,7 @@
 #include "mrtklib/mrtk_trace.h"
 #include "ntrip_chunk.h"
 #include "plat_net.h"
+#include "plat_stdio.h"
 
 /* constants -----------------------------------------------------------------*/
 
@@ -678,8 +679,6 @@ static int statexfile(file_t* file, char* msg) {
 }
 /* read file -----------------------------------------------------------------*/
 static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
-    struct timeval tv = {0};
-    fd_set rs;
     uint64_t fpos_8B;
     uint32_t t, tick, fpos_4B;
     long pos, n;
@@ -693,12 +692,7 @@ static int readfile(file_t* file, uint8_t* buff, int nmax, char* msg) {
 
     if (file->fp == stdin) {
         /* input from stdin */
-        FD_ZERO(&rs);
-        FD_SET(0, &rs);
-        if (!select(1, &rs, NULL, NULL, &tv)) {
-            return 0;
-        }
-        if ((nr = (int)read(0, buff, nmax)) < 0) {
+        if ((nr = plat_stdin_read(buff, nmax)) < 0) {
             return 0;
         }
         return nr;

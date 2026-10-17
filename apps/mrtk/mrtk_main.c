@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "mrtklib/mrtk_version.h"
+#include "plat_stdio.h"
 #include "rtklib.h"
 
 /* external subcommand entry points ------------------------------------------*/
@@ -95,6 +96,8 @@ static void print_help(void) {
 /* main ----------------------------------------------------------------------*/
 int main(int argc, char** argv) {
     int i;
+
+    plat_stdio_binary();
 
     if (argc < 2) {
         print_help();

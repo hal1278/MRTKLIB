@@ -58,6 +58,7 @@ add_library(mrtk_platform OBJECT
     src/platform/${MRTK_PLATFORM}/compat.c
     src/platform/${MRTK_PLATFORM}/time.c
     src/platform/${MRTK_PLATFORM}/net.c
+    src/platform/${MRTK_PLATFORM}/stdio.c
 )
 target_include_directories(mrtk_platform PRIVATE src/platform src/platform/${MRTK_PLATFORM})
 set_target_properties(mrtk_platform PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
