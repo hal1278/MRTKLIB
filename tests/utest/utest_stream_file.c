@@ -49,6 +49,24 @@ static void stdin_pipe(void) {
     close(saved);
 }
 
+static void stdin_invalid(void) {
+    stream_t stream;
+    int saved = dup(STDIN_FILENO);
+    uint8_t byte;
+    CHECK(saved >= 0);
+    strinit(&stream);
+    CHECK(stropen(&stream, STR_FILE, STR_MODE_R, ""));
+    connected_status(&stream, NULL, "", NULL);
+    CHECK(close(STDIN_FILENO) == 0);
+    /* pinned current behaviour, fixed separately: an invalid standard input
+     * reads as no data and leaves the stream connected, with no error message. */
+    CHECK(strread(&stream, &byte, 1) == 0);
+    connected_status(&stream, NULL, "", NULL);
+    strclose(&stream);
+    CHECK(dup2(saved, STDIN_FILENO) == STDIN_FILENO);
+    close(saved);
+}
+
 static void colon(void) {
     stream_t stream;
     char path[256], options[272], tag[260], extended[4096];
@@ -117,6 +135,8 @@ int main(int argc, char** argv) {
         stdin_pipe();
     else if (!strcmp(argv[1], "colon"))
         colon();
+    else if (!strcmp(argv[1], "stdin_invalid"))
+        stdin_invalid();
     else
         CHECK(0);
     report_metrics();

@@ -16,6 +16,94 @@ static int pty(char* port, size_t size, int* slave) {
     return master;
 }
 
+/* Find the device without depending on the private stream layout. The test
+ * opens few descriptors, so scanning below select's FD_SETSIZE is sufficient. */
+static int stream_device(int master, int slave) {
+    struct stat expected, actual;
+    int found = -1;
+    CHECK(fstat(slave, &expected) == 0);
+    for (int fd = 0; fd < FD_SETSIZE; fd++) {
+        if (fd == master || fd == slave) continue;
+        if (fstat(fd, &actual) == 0 && S_ISCHR(actual.st_mode) && actual.st_rdev == expected.st_rdev) {
+            CHECK(found == -1);
+            found = fd;
+        }
+    }
+    CHECK(found >= 0);
+    return found;
+}
+
+static void open_flags(int mode, int access) {
+    stream_t stream;
+    int slave, master, fd, flags;
+    char port[128], path[256];
+    master = pty(port, sizeof(port), &slave);
+    snprintf(path, sizeof(path), "%s:115200:8:n:1", port);
+    strinit(&stream);
+    CHECK(stropen(&stream, STR_SERIAL, mode, path));
+    fd = stream_device(master, slave);
+    flags = fcntl(fd, F_GETFL);
+    CHECK(flags >= 0 && (flags & O_ACCMODE) == access);
+    CHECK(flags & O_NONBLOCK);
+    strclose(&stream);
+    CHECK(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+    close(slave);
+    close(master);
+}
+
+static void extended_status(void) {
+    stream_t stream;
+    int slave, master, fd;
+    char port[128], path[256], expected[256], actual[4096];
+    master = pty(port, sizeof(port), &slave);
+    snprintf(path, sizeof(path), "%s:115200:8:n:1", port);
+    strinit(&stream);
+    CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
+    fd = stream_device(master, slave);
+    snprintf(expected, sizeof(expected), "serial:\n  state   = 2\n  dev     = %d\n  error   = 0\n", fd);
+    connected_status(&stream, NULL, expected, actual);
+    strclose(&stream);
+    CHECK(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+    close(slave);
+    close(master);
+}
+
+static void device_loss(void) {
+    stream_t stream;
+    int slave, master, fd;
+    char port[128], path[256], dev[140], expected[256], actual[4096];
+    uint8_t byte;
+    ssize_t result;
+    master = pty(port, sizeof(port), &slave);
+    snprintf(path, sizeof(path), "%s:115200:8:n:1", port);
+    snprintf(dev, sizeof(dev), "/dev/%s", port);
+    strinit(&stream);
+    CHECK(stropen(&stream, STR_SERIAL, STR_MODE_RW, path));
+    fd = stream_device(master, slave);
+    CHECK(close(master) == 0);
+    /* pinned current behaviour, fixed separately: a disconnected device read
+     * returns 0 without changing the stream's state or message. */
+    CHECK(strread(&stream, &byte, 1) == 0);
+    connected_status(&stream, NULL, dev, NULL);
+    result = write(slave, "x", 1);
+    if (result == 1) {
+        puts("SKIP serial write failure: this pseudo-terminal accepts writes after its master closes");
+    } else {
+        CHECK(result <= 0);
+        /* pinned current behaviour, fixed separately: a failed write sets
+         * the error state but writeserial still returns 0 (#343). */
+        CHECK(strwrite(&stream, (uint8_t*)"x", 1) == 0);
+        status(&stream, -1, dev);
+        snprintf(expected, sizeof(expected), "serial:\n  state   = -1\n  dev     = %d\n  error   = 1\n", fd);
+        CHECK(strstatx(&stream, actual) == -1 && !strcmp(actual, expected));
+        CHECK(strread(&stream, &byte, 1) == 0);
+        status(&stream, -1, dev);
+    }
+    strclose(&stream);
+    CHECK(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+    close(slave);
+}
+
 static void settings_one(const char* options, tcflag_t flags, speed_t speed) {
     stream_t stream;
     struct termios baseline, requested, expected, actual;
@@ -236,6 +324,16 @@ int main(int argc, char** argv) {
         errors();
     else if (!strcmp(argv[1], "forward"))
         forward();
+    else if (!strcmp(argv[1], "read_flags"))
+        open_flags(STR_MODE_R, O_RDONLY);
+    else if (!strcmp(argv[1], "write_flags"))
+        open_flags(STR_MODE_W, O_WRONLY);
+    else if (!strcmp(argv[1], "readwrite_flags"))
+        open_flags(STR_MODE_RW, O_RDWR);
+    else if (!strcmp(argv[1], "status"))
+        extended_status();
+    else if (!strcmp(argv[1], "device_loss"))
+        device_loss();
     else
         CHECK(0);
     report_metrics();
