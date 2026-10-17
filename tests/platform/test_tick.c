@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+/* plat_tickget() contract: a millisecond tick that never goes backwards and
+ * advances while the process sleeps. Differences are unsigned 32-bit, so the
+ * wrap is handled; a step backwards shows as a difference above 2^31. Only
+ * consecutive readings are compared: a clock that steps back and recovers
+ * between two readings is not detected. */
 #include <stdint.h>
 #include <stdio.h>
 
