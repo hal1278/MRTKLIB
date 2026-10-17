@@ -58,8 +58,14 @@ int plat_stdin_read(void* buf, int size) {
         return -1;
     }
     /* A successful zero-byte disk/device read denotes EOF here:
-     * https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile */
-    if (!ReadFile(input, buf, (DWORD)size, &count, NULL) || !count) return -1;
+     * https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile
+     * A message-mode pipe fails a partial read with ERROR_MORE_DATA after
+     * transferring the bytes; the rest of the message stays readable:
+     * https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-type-read-and-wait-modes */
+    if (!ReadFile(input, buf, (DWORD)size, &count, NULL)) {
+        return GetLastError() == ERROR_MORE_DATA && count ? (int)count : -1;
+    }
+    if (!count) return -1;
     return (int)count;
 }
 
