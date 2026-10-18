@@ -263,14 +263,14 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     parity = (char)toupper((int)parity);
 
     plat_serial_device_path(dev, sizeof(dev), port);
-    params.baud = brate;
-    params.bits = bsize;
+    params.brate = brate;
+    params.bsize = bsize;
     params.parity = parity;
-    params.stop_bits = stopb;
-    params.rts_cts = !strcmp(fctr, "rts");
+    params.stopb = stopb;
+    params.fctr = !strcmp(fctr, "rts");
     params.read = !!(mode & STR_MODE_R);
     params.write = !!(mode & STR_MODE_W);
-    params.write_buffer = buffsize;
+    params.buffsize = buffsize;
 
     result = plat_serial_open(&serial->dev, dev, &params, &error);
     if (result != 0) {

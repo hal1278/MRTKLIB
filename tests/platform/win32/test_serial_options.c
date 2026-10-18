@@ -13,9 +13,9 @@ int main(void) {
     CHECK(plat_serial_device_path(small, sizeof(small), "abcdefgh") == 0 && !strcmp(small, "\\\\.\\abcd"));
     CHECK(plat_serial_device_path(small, 5, "x") == -1);
     CHECK(plat_serial_open(&serial, path, &params, &error) == PLAT_SERIAL_UNSUPPORTED_RATE);
-    params.baud = -1;
+    params.brate = -1;
     CHECK(plat_serial_open(&serial, path, &params, &error) == PLAT_SERIAL_UNSUPPORTED_RATE);
-    params.baud = 115200;
+    params.brate = 115200;
     CHECK(plat_serial_device_path(path, sizeof(path), "mrtk-test-missing-port") == 0);
     CHECK(plat_serial_open(&serial, path, &params, &error) == PLAT_SERIAL_FAILED);
     /* OPEN_EXISTING reports ERROR_FILE_NOT_FOUND for a missing device:

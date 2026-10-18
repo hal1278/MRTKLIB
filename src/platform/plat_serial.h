@@ -9,14 +9,14 @@ extern "C" {
 typedef struct plat_serial plat_serial_t;
 
 typedef struct {
-    int baud;
-    int bits;         /* 7 selects seven data bits; otherwise eight. */
-    char parity;      /* Upper-case O or E selects odd or even; otherwise none. */
-    int stop_bits;    /* 2 selects two stop bits; otherwise one. */
-    int rts_cts;      /* Nonzero enables RTS/CTS flow control. */
-    int read;         /* Nonzero requests read access. */
-    int write;        /* Nonzero requests write access; neither means read only. */
-    int write_buffer; /* Buffered output capacity in bytes; POSIX ignores it. */
+    int brate;    /* Bit rate (bit/s). */
+    int bsize;    /* 7 selects seven data bits; otherwise eight. */
+    char parity;  /* Upper-case O or E selects odd or even; otherwise none. */
+    int stopb;    /* 2 selects two stop bits; otherwise one. */
+    int fctr;     /* Nonzero selects RTS/CTS flow control ("rts" in the path). */
+    int read;     /* Nonzero requests read access. */
+    int write;    /* Nonzero requests write access; neither means read only. */
+    int buffsize; /* Buffered output capacity in bytes; POSIX ignores it. */
 } plat_serial_params_t;
 
 #define PLAT_SERIAL_FAILED (-1)
@@ -73,7 +73,7 @@ int plat_serial_read(plat_serial_t* serial, void* buf, int size);
  * @return Bytes accepted (0 through size), or a negative value on failure.
  *         Would-block and interrupted calls accept zero bytes.
  * @note POSIX writes directly. Windows buffers at least 4096 bytes, using
- *       write_buffer when larger; a device write failure is sticky and makes
+ *       buffsize when larger; a device write failure is sticky and makes
  *       later writes fail.
  */
 int plat_serial_write(plat_serial_t* serial, const void* buf, int size);

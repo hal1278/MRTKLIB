@@ -141,7 +141,7 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
     DCB settings = {0};
     COMMTIMEOUTS timeouts = {0};
     *out = NULL;
-    if (params->baud <= 0) return PLAT_SERIAL_UNSUPPORTED_RATE;
+    if (params->brate <= 0) return PLAT_SERIAL_UNSUPPORTED_RATE;
     serial = (plat_serial_t*)calloc(1, sizeof(*serial));
     if (!serial) {
         *error = ERROR_NOT_ENOUGH_MEMORY;
@@ -164,19 +164,19 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-dcb
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setcommstate */
     settings.DCBlength = sizeof(settings);
-    settings.BaudRate = (DWORD)params->baud;
-    settings.ByteSize = params->bits == 7 ? 7 : 8;
+    settings.BaudRate = (DWORD)params->brate;
+    settings.ByteSize = params->bsize == 7 ? 7 : 8;
     settings.Parity = params->parity == 'O' ? ODDPARITY : params->parity == 'E' ? EVENPARITY : NOPARITY;
-    settings.StopBits = params->stop_bits == 2 ? TWOSTOPBITS : ONESTOPBIT;
+    settings.StopBits = params->stopb == 2 ? TWOSTOPBITS : ONESTOPBIT;
     settings.fBinary = TRUE;
     settings.fParity = settings.Parity != NOPARITY;
-    settings.fOutxCtsFlow = !!params->rts_cts;
+    settings.fOutxCtsFlow = !!params->fctr;
     settings.fOutxDsrFlow = FALSE;
     settings.fDtrControl = DTR_CONTROL_ENABLE;
     settings.fDsrSensitivity = FALSE;
     settings.fTXContinueOnXoff = TRUE;
     settings.fOutX = settings.fInX = settings.fErrorChar = settings.fNull = FALSE;
-    settings.fRtsControl = params->rts_cts ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_ENABLE;
+    settings.fRtsControl = params->fctr ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_ENABLE;
     settings.fAbortOnError = FALSE;
     settings.fDummy2 = 0;
     settings.wReserved = settings.wReserved1 = 0;
@@ -194,7 +194,7 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
     /* Discard both directions, matching the POSIX input/output flush:
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-purgecomm */
     PurgeComm(serial->dev, PURGE_RXABORT | PURGE_TXABORT | PURGE_RXCLEAR | PURGE_TXCLEAR);
-    serial->capacity = params->write_buffer < SERIAL_CHUNK ? SERIAL_CHUNK : params->write_buffer;
+    serial->capacity = params->buffsize < SERIAL_CHUNK ? SERIAL_CHUNK : params->buffsize;
     serial->queue = (unsigned char*)malloc((size_t)serial->capacity);
     if (!serial->queue) {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);

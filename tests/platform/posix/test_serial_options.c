@@ -47,7 +47,7 @@ int main(void) {
     plat_serial_close(serial);
     CHECK(plat_serial_open(&serial, path, &params, &error) == 0);
     plat_serial_close(serial);
-    params.baud = 12345;
+    params.brate = 12345;
     before = descriptors();
     CHECK(plat_serial_open(&serial, path, &params, &error) == PLAT_SERIAL_UNSUPPORTED_RATE);
     CHECK(serial == NULL && descriptors() == before);

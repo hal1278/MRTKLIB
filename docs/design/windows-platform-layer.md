@@ -383,11 +383,12 @@ path parsing (`port:baud:bits:parity:stop:flow#tcpport`), the table of 13 accept
 rates (300 through 921600), forwarding to TCP, the error flag and stream state.
 The backend owns the device descriptor or handle and any output worker.
 
-- `plat_serial_params_t` carries `baud`, `bits`, upper-case `parity`,
-  `stop_bits`, `rts_cts`, `read`, `write` and `write_buffer`. Seven bits means
+- `plat_serial_params_t` carries the parsed path fields under the names of
+  the `stropen` documentation, `brate`, `bsize`, upper-case `parity`, `stopb`
+  and `fctr` (as a flag), plus `read`, `write` and `buffsize`. Seven bits means
   seven, otherwise eight; O/E selects parity, otherwise none; two stop bits
-  means two, otherwise one. Nonzero `rts_cts` enables RTS/CTS. Neither access
-  flag means read only. POSIX ignores `write_buffer`; Windows uses at least
+  means two, otherwise one. Nonzero `fctr` enables RTS/CTS. Neither access
+  flag means read only. POSIX ignores `buffsize`; Windows uses at least
   4096 bytes and otherwise the requested size (the stream passes `buffsize`).
 - `plat_serial_device_path` prefixes `/dev/` on POSIX and `\\.\` on Windows,
   including COM10 and higher. Both copy at most `size - 6` port characters,

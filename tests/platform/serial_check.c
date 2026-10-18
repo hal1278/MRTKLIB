@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Run: serial_check <port> <baud> [<seconds> [<hex bytes to send> [<hex prefix to expect>]]]
+/* Run: serial_check <port> <brate> [<seconds> [<hex bytes to send> [<hex prefix to expect>]]]
  * Ports use their normal name, such as ttyUSB0 or COM6. Settings are 8:N:1
  * without flow control; seconds defaults to 3. Quote space-separated hex bytes.
  * Open results include the native error number. Each read window prints its
@@ -102,14 +102,14 @@ int main(int argc, char** argv) {
     plat_serial_t* serial;
     unsigned char *send = NULL, *prefix = NULL, flood[32768] = {0};
     char path[128], *end;
-    long baud, seconds = 3;
+    long brate, seconds = 3;
     int send_size = 0, prefix_size = 0, sent = 0, result;
     uint32_t start;
     if (argc < 3 || argc > 6) goto usage;
     errno = 0;
-    baud = strtol(argv[2], &end, 10);
-    if (errno == ERANGE || *end || baud <= 0 || baud > INT_MAX) goto usage;
-    params.baud = (int)baud;
+    brate = strtol(argv[2], &end, 10);
+    if (errno == ERANGE || *end || brate <= 0 || brate > INT_MAX) goto usage;
+    params.brate = (int)brate;
     if (argc > 3) {
         errno = 0;
         seconds = strtol(argv[3], &end, 10);
@@ -118,7 +118,7 @@ int main(int argc, char** argv) {
     if (argc > 4 && !(send = hex_bytes(argv[4], &send_size))) goto usage;
     if (argc > 5 && !(prefix = hex_bytes(argv[5], &prefix_size))) goto usage;
     if (plat_serial_device_path(path, sizeof(path), argv[1]) < 0) goto usage;
-    printf("device=%s baud=%d\n", path, params.baud);
+    printf("device=%s brate=%d\n", path, params.brate);
     serial = open_device(path, &params);
     if (!serial) {
         free(send);
@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
     }
     result = read_window(serial, (uint32_t)seconds * 1000, NULL, 0) && result;
     printf("zero-byte flood accepted=%d capacity=%d\n", plat_serial_write(serial, flood, sizeof(flood)),
-           params.write_buffer);
+           params.buffsize);
     start = plat_tickget();
     plat_serial_close(serial);
     printf("close elapsed_ms=%" PRIu32 "\n", (uint32_t)(plat_tickget() - start));
@@ -155,6 +155,6 @@ int main(int argc, char** argv) {
 usage:
     free(send);
     free(prefix);
-    fprintf(stderr, "usage: serial_check <port> <baud> [<seconds> [<hex bytes to send> [<hex prefix to expect>]]]\n");
+    fprintf(stderr, "usage: serial_check <port> <brate> [<seconds> [<hex bytes to send> [<hex prefix to expect>]]]\n");
     return 2;
 }

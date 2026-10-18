@@ -68,12 +68,11 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
     };
     struct termios ios = {0};
     plat_serial_t* serial;
-    int i, rw = 0, bsize = params->bits, stopb = params->stop_bits;
-    char parity = params->parity;
+    int i, rw = 0;
 
     *out = NULL;
     for (i = 0; i < nbr; i++) {
-        if (br[i] == params->baud) {
+        if (br[i] == params->brate) {
             break;
         }
     }
@@ -105,14 +104,14 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
     ios.c_cc[VTIME] = 0;
     cfsetospeed(&ios, bs[i]);
     cfsetispeed(&ios, bs[i]);
-    ios.c_cflag |= bsize == 7 ? CS7 : CS8;
-    if (parity == 'O') {
+    ios.c_cflag |= params->bsize == 7 ? CS7 : CS8;
+    if (params->parity == 'O') {
         ios.c_cflag |= (PARENB | PARODD);
-    } else if (parity == 'E') {
+    } else if (params->parity == 'E') {
         ios.c_cflag |= PARENB;
     }
-    ios.c_cflag |= stopb == 2 ? CSTOPB : 0;
-    ios.c_cflag |= params->rts_cts ? CRTSCTS : 0;
+    ios.c_cflag |= params->stopb == 2 ? CSTOPB : 0;
+    ios.c_cflag |= params->fctr ? CRTSCTS : 0;
     tcsetattr(serial->dev, TCSANOW, &ios);
     tcflush(serial->dev, TCIOFLUSH);
     *out = serial;
