@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+#include <string.h>
 #include <windows.h>
 
 #include "plat_serial.h"
-#include "stdio_test_support.h"
+#include "test_support.h"
 
 int main(void) {
     plat_serial_t* serial = NULL;

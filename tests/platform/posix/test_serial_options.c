@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+#include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <sys/select.h>
+#include <unistd.h>
 
 #include "plat_serial.h"
-#include "stdio_test_support.h"
+#include "plat_time.h"
+#include "test_support.h"
 
 static int descriptors(void) {
     int count = 0;

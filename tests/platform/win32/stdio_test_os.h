@@ -3,6 +3,9 @@
 #define MRTK_STDIO_TEST_OS_H
 #include <fcntl.h>
 #include <io.h>
+
+#include "test_support.h"
+
 #define test_pipe(fds) _pipe(fds, 4096, _O_BINARY)
 #define test_dup(fd) _dup(fd)
 #define test_dup2(fd, target) _dup2(fd, target)

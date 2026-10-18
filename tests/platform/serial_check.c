@@ -8,8 +8,8 @@
  * expected prefix. Reopen checks immediate reuse of the device. The final
  * zero-byte flood reports queue acceptance and the elapsed close time; it may
  * be inappropriate for devices whose protocol assigns meaning to zero bytes.
- * Exit 0 means open, reopen, requested output and any expected reply succeeded; 1 means a device
- * or reply check failed; 2 means invalid command-line arguments.
+ * Exit 0 means open, reopen, requested output and any expected reply succeeded;
+ * 1 means a device or reply check failed; 2 means invalid command-line arguments.
  */
 #include <ctype.h>
 #include <errno.h>
