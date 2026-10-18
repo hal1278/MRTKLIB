@@ -8,8 +8,16 @@
 #include "plat_serial.h"
 
 #define SERIAL_CHUNK 4096
+/* Close drains the buffered output until it is empty, no byte has gone out for
+ * SERIAL_STALL_MS (flow control holds the line or the device is gone), or
+ * SERIAL_DRAIN_MS have passed. 10 s sends the largest receiver command buffer
+ * (MAXRCVCMD, 4096 bytes) at 4800 bit/s and above. Each device write returns
+ * after SERIAL_WRITE_TIMEOUT_MS with what it sent, so progress is recorded
+ * several times within the stall limit even when one chunk takes longer than
+ * that to send (a 4096-byte chunk takes about 4.3 s at 9600 bit/s). */
 #define SERIAL_STALL_MS 1000
 #define SERIAL_DRAIN_MS 10000
+#define SERIAL_WRITE_TIMEOUT_MS 100
 
 struct plat_serial {
     HANDLE dev, worker, work, closing_event;
@@ -181,7 +189,7 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
      * write timeout permits flow-control stalls to complete without progress:
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-commtimeouts */
     timeouts.ReadIntervalTimeout = MAXDWORD;
-    timeouts.WriteTotalTimeoutConstant = SERIAL_STALL_MS;
+    timeouts.WriteTotalTimeoutConstant = SERIAL_WRITE_TIMEOUT_MS;
     if (!SetCommTimeouts(serial->dev, &timeouts)) goto failed;
     /* Discard both directions, matching the POSIX input/output flush:
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-purgecomm */

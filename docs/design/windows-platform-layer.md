@@ -419,7 +419,10 @@ The backend owns the device descriptor or handle and any output worker.
   empty and waking on input or close. A device write failure is sticky.
 - `plat_serial_close(NULL)` does nothing. Close releases all device resources
   before returning so immediate reopen works. Windows drains until empty, 1000 ms
-  without progress, or 10000 ms total. A write has a 1000 ms driver timeout;
+  without progress, or 10000 ms total (enough for the largest receiver command
+  buffer, 4096 bytes, at 4800 bit/s and above). Each device write returns after
+  100 ms with what it sent, so progress shows several times within the stall
+  limit even when a chunk takes longer to send;
   after the drain deadline pending I/O is cancelled and its completion is
   acknowledged, then the worker is joined and all handles and memory released.
   These are drain bounds under flow control, plus cancellation and scheduling:
@@ -870,7 +873,6 @@ other findings go to future work.
   (timeout type).
 - RTKLIB v2.4.3 b34 and MALIB 1.2.0: Win32 code in `src/stream.c`,
   `src/rtkcmn.c`, `src/rtksvr.c`, and the console application build files.
-
 - Serial and standard-input implementation references:
   [CreateFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
   (device namespace, exclusive opens, overlapping reads and writes),
