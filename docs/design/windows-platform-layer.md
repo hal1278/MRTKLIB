@@ -809,8 +809,19 @@ works.
   again, then queues up to 32768 zero bytes and times close. This confirms
   read/write progress, command replies, immediate reuse and bounded draining
   with the actual device/driver. Zero-byte flooding is a manual operation;
-  use a device whose protocol tolerates it. A virtual port pair or a serial
-  loopback adapter can provide additional checks.
+  use a device whose protocol tolerates it. A USB virtual serial port (the
+  "USB" port of many receivers) communicates whatever bit rate, parity or
+  stop bits are set, so it shows only that open, read, write and reopen work
+  with its driver. Whether the settings take effect, and draining at a slow
+  rate, need a real UART (for example a receiver's UART behind a USB-serial
+  converter): the receiver answers at the right rate and not at a wrong one.
+- **Serial loopback (later):** a USB-serial converter with TX and RX
+  connected (and RTS and CTS for flow control) allows an opt-in Windows test
+  that runs only when an environment variable names the port: written bytes
+  are read back, the elapsed time shows the bit rate in effect, and close
+  drains and reopens at a slow rate. One UART sends and receives with the
+  same settings, so a parity or stop-bit mismatch does not show; converters
+  of several chip vendors show driver differences.
 - **Encoding:** opening a file whose path contains non-ASCII characters, given
   in a TOML file and through RPC.
 
