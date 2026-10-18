@@ -821,7 +821,11 @@ works.
   are read back, the elapsed time shows the bit rate in effect, and close
   drains and reopens at a slow rate. One UART sends and receives with the
   same settings, so a parity or stop-bit mismatch does not show; converters
-  of several chip vendors show driver differences.
+  of several chip vendors show driver differences. Two converters connected
+  to each other (TX to RX, RTS to CTS, ground) also show setting mismatches,
+  both directions at once, and the flow-control stall: when one side stops
+  reading, its RTS holds the other side's output, and that side's close must
+  return after the no-progress limit.
 - **Encoding:** opening a file whose path contains non-ASCII characters, given
   in a TOML file and through RPC.
 
