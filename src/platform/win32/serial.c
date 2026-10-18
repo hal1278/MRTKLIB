@@ -222,9 +222,9 @@ failed:
     return PLAT_SERIAL_FAILED;
 }
 
-int plat_serial_read(plat_serial_t* serial, void* buf, int size) {
+int plat_serial_read(plat_serial_t* serial, void* buff, int n) {
     DWORD count;
-    if (size <= 0) return 0;
+    if (n <= 0) return 0;
     if (!serial->rx_count) {
         if (!serial->rx_pending) {
             HANDLE event = serial->rx.hEvent;
@@ -233,7 +233,7 @@ int plat_serial_read(plat_serial_t* serial, void* buf, int size) {
             ResetEvent(event);
             /* Device-owned storage survives a pending read after this call:
              * https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile */
-            if (ReadFile(serial->dev, serial->received, (DWORD)(size < SERIAL_CHUNK ? size : SERIAL_CHUNK), &count,
+            if (ReadFile(serial->dev, serial->received, (DWORD)(n < SERIAL_CHUNK ? n : SERIAL_CHUNK), &count,
                          &serial->rx)) {
                 serial->rx_count = count;
             } else if (GetLastError() == ERROR_IO_PENDING) {
@@ -256,31 +256,31 @@ int plat_serial_read(plat_serial_t* serial, void* buf, int size) {
         }
         serial->rx_offset = 0;
     }
-    count = serial->rx_count < (DWORD)size ? serial->rx_count : (DWORD)size;
-    memcpy(buf, serial->received + serial->rx_offset, count);
+    count = serial->rx_count < (DWORD)n ? serial->rx_count : (DWORD)n;
+    memcpy(buff, serial->received + serial->rx_offset, count);
     serial->rx_offset += count;
     serial->rx_count -= count;
     return (int)count;
 }
 
-int plat_serial_write(plat_serial_t* serial, const void* buf, int size) {
+int plat_serial_write(plat_serial_t* serial, const void* buff, int n) {
     int count, tail, first;
     EnterCriticalSection(&serial->lock);
     if (serial->failed || serial->closing) {
         LeaveCriticalSection(&serial->lock);
         return -1;
     }
-    if (size <= 0) {
+    if (n <= 0) {
         LeaveCriticalSection(&serial->lock);
         return 0;
     }
     count = serial->capacity - serial->count;
-    if (count > size) count = size;
+    if (count > n) count = n;
     tail = (int)(((size_t)serial->head + serial->count) % serial->capacity);
     first = serial->capacity - tail;
     if (first > count) first = count;
-    memcpy(serial->queue + tail, buf, (size_t)first);
-    memcpy(serial->queue, (const unsigned char*)buf + first, (size_t)(count - first));
+    memcpy(serial->queue + tail, buff, (size_t)first);
+    memcpy(serial->queue, (const unsigned char*)buff + first, (size_t)(count - first));
     serial->count += count;
     LeaveCriticalSection(&serial->lock);
     SetEvent(serial->work);

@@ -36,7 +36,7 @@ int plat_serial_device_path(char* path, int size, const char* port);
 
 /**
  * @brief Open a serial device without waiting for input or output.
- * @param[out] serial Backend-owned device on success, NULL on failure.
+ * @param[out] out Backend-owned device on success, NULL on failure.
  * @param[in] path Device path from plat_serial_device_path().
  * @param[in] params Parsed settings and requested access.
  * @param[out] error System error number when PLAT_SERIAL_FAILED is returned:
@@ -50,33 +50,33 @@ int plat_serial_device_path(char* path, int size, const char* port);
  *       tcgetattr/tcsetattr errors and preserves its ORed c_cflag settings;
  *       Windows ignores GetCommState/SetCommState errors for device compatibility.
  */
-int plat_serial_open(plat_serial_t** serial, const char* path, const plat_serial_params_t* params, int* error);
+int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_params_t* params, int* error);
 
 /**
  * @brief Read available serial data without waiting, including during output.
  * @param[in] serial Open device.
- * @param[out] buf Destination for up to size bytes.
- * @param[in] size Non-negative maximum byte count.
+ * @param[out] buff Destination for up to n bytes.
+ * @param[in] n Non-negative maximum byte count.
  * @return Bytes read (> 0), zero for no data, or a negative value on failure.
  *         Would-block and interrupted calls return zero.
  * @note Windows uses overlapped I/O with separate read/write requests and a
  *       device-owned 4096-byte read buffer. It polls completion without waiting;
  *       a pending write cannot hold a read behind it.
  */
-int plat_serial_read(plat_serial_t* serial, void* buf, int size);
+int plat_serial_read(plat_serial_t* serial, void* buff, int n);
 
 /**
  * @brief Accept serial output without blocking the caller.
  * @param[in] serial Open device.
- * @param[in] buf Bytes to send.
- * @param[in] size Non-negative byte count.
- * @return Bytes accepted (0 through size), or a negative value on failure.
+ * @param[in] buff Bytes to send.
+ * @param[in] n Non-negative byte count.
+ * @return Bytes accepted (0 through n), or a negative value on failure.
  *         Would-block and interrupted calls accept zero bytes.
  * @note POSIX writes directly. Windows buffers at least 4096 bytes, using
  *       buffsize when larger; a device write failure is sticky and makes
  *       later writes fail.
  */
-int plat_serial_write(plat_serial_t* serial, const void* buf, int size);
+int plat_serial_write(plat_serial_t* serial, const void* buff, int n);
 
 /**
  * @brief Close a device, releasing all of its backend resources.

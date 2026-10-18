@@ -229,9 +229,9 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     const int br[] = {300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
     const int nbr = (int)(sizeof(br) / sizeof(br[0]));
     serial_t* serial;
-    int i, result, error, brate = 9600, bsize = 8, stopb = 1, tcp_port = 0;
-    char *p, parity = 'N', dev[128], port[128], fctr[64] = "", path_tcp[32], msg_tcp[128];
-    plat_serial_params_t params;
+    int i, result, error, tcp_port = 0;
+    char *p, dev[128], port[128], fctr[64] = "", path_tcp[32], msg_tcp[128];
+    plat_serial_params_t params = {9600, 8, 'N', 1};
     tracet(NULL, 3, "openserial: path=%s mode=%d\n", path, mode);
 
     if (!(serial = (serial_t*)calloc(1, sizeof(serial_t)))) {
@@ -241,7 +241,7 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     if ((p = strchr(path, ':'))) {
         strncpy(port, path, p - path);
         port[p - path] = '\0';
-        sscanf(p, ":%d:%d:%c:%d:%s", &brate, &bsize, &parity, &stopb, fctr);
+        sscanf(p, ":%d:%d:%c:%d:%s", &params.brate, &params.bsize, &params.parity, &params.stopb, fctr);
     } else {
         strcpy(port, path);
     }
@@ -250,23 +250,19 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
         sscanf(p, "#%d", &tcp_port);
     }
     for (i = 0; i < nbr; i++) {
-        if (br[i] == brate) {
+        if (br[i] == params.brate) {
             break;
         }
     }
     if (i >= nbr) {
-        sprintf(msg, "bitrate error (%d)", brate);
+        sprintf(msg, "bitrate error (%d)", params.brate);
         tracet(NULL, 1, "openserial: %s path=%s\n", msg, path);
         free(serial);
         return NULL;
     }
-    parity = (char)toupper((int)parity);
+    params.parity = (char)toupper((int)params.parity);
 
     plat_serial_device_path(dev, sizeof(dev), port);
-    params.brate = brate;
-    params.bsize = bsize;
-    params.parity = parity;
-    params.stopb = stopb;
     params.fctr = !strcmp(fctr, "rts");
     params.read = !!(mode & STR_MODE_R);
     params.write = !!(mode & STR_MODE_W);
@@ -275,7 +271,7 @@ static serial_t* openserial(const char* path, int mode, char* msg) {
     result = plat_serial_open(&serial->dev, dev, &params, &error);
     if (result != 0) {
         if (result == PLAT_SERIAL_UNSUPPORTED_RATE) {
-            sprintf(msg, "bitrate error (%d)", brate);
+            sprintf(msg, "bitrate error (%d)", params.brate);
             tracet(NULL, 1, "openserial: %s path=%s\n", msg, path);
         } else {
             sprintf(msg, "%s open error (%d)", dev, error);

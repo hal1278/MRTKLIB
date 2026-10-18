@@ -5,10 +5,10 @@
 
 #include "plat_stdio.h"
 
-int plat_stdin_read(void* buf, int size) {
+int plat_stdin_read(void* buff, int nmax) {
     DWORD type, available, count, mode;
     HANDLE input;
-    if (size <= 0) return 0;
+    if (nmax <= 0) return 0;
     /* The process standard input. A console program does not redirect it
      * itself, and the C runtime keeps it in step with descriptor 0 in console
      * programs (observed with _dup2 and _close), so this is also C stdio's
@@ -25,7 +25,7 @@ int plat_stdin_read(void* buf, int size) {
          * https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe */
         if (!PeekNamedPipe(input, NULL, 0, NULL, &available, NULL)) return -1;
         if (!available) return 0;
-        if (available < (DWORD)size) size = (int)available;
+        if (available < (DWORD)nmax) nmax = (int)available;
     } else if (type == FILE_TYPE_CHAR) {
         /* A console reports a mode; leave its input to the console feature.
          * Other character devices, including NUL, use ReadFile:
@@ -39,7 +39,7 @@ int plat_stdin_read(void* buf, int size) {
      * A message-mode pipe fails a partial read with ERROR_MORE_DATA after
      * transferring the bytes; the rest of the message stays readable:
      * https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-type-read-and-wait-modes */
-    if (!ReadFile(input, buf, (DWORD)size, &count, NULL)) {
+    if (!ReadFile(input, buff, (DWORD)nmax, &count, NULL)) {
         return GetLastError() == ERROR_MORE_DATA && count ? (int)count : -1;
     }
     if (!count) return -1;
