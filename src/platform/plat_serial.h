@@ -98,8 +98,9 @@ void plat_serial_close(plat_serial_t* serial);
  * @brief Return a device identifier for traces and extended stream status.
  * @param[in] serial Open device.
  * @return POSIX descriptor, or the Windows handle value as an int.
- * @note Windows kernel handles have 32 significant bits, including on 64-bit
- *       Windows. Microsoft documents truncation for handle interoperability:
+ * @note The value is for display only. Microsoft states that 64-bit Windows
+ *       uses 32-bit handles for interoperability, with only the lower 32 bits
+ *       significant (its examples are window and GDI handles):
  *       https://learn.microsoft.com/en-us/windows/win32/winprog64/interprocess-communication
  */
 int plat_serial_id(const plat_serial_t* serial);
