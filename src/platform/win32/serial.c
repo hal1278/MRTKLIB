@@ -23,7 +23,7 @@ struct plat_serial {
     HANDLE dev, worker, work, closing_event;
     CRITICAL_SECTION lock;
     OVERLAPPED rx, tx;
-    unsigned char *queue, received[SERIAL_CHUNK], sending[SERIAL_CHUNK];
+    unsigned char *queue, received[SERIAL_CHUNK];
     int capacity, head, count, failed, closing, rx_pending;
     DWORD rx_count, rx_offset;
     ULONGLONG close_start, last_progress;
@@ -61,15 +61,16 @@ static DWORD WINAPI serial_writer(void* argument) {
     plat_serial_t* serial = argument;
     for (;;) {
         DWORD sent = 0, wait_result;
-        int count, first, closing;
+        int count, closing;
+        const unsigned char* buff;
         BOOL complete;
         EnterCriticalSection(&serial->lock);
-        count = serial->count < SERIAL_CHUNK ? serial->count : SERIAL_CHUNK;
+        count = serial->capacity - serial->head;
+        if (count > serial->count) count = serial->count;
+        if (count > SERIAL_CHUNK) count = SERIAL_CHUNK;
+        buff = serial->queue + serial->head;
         closing = serial->closing;
-        first = serial->capacity - serial->head;
-        if (first > count) first = count;
-        memcpy(serial->sending, serial->queue + serial->head, (size_t)first);
-        memcpy(serial->sending + first, serial->queue, (size_t)(count - first));
+        /* Pending bytes remain counted, so producers cannot overwrite them. */
         LeaveCriticalSection(&serial->lock);
         if (!count) {
             if (closing) break;
@@ -83,7 +84,7 @@ static DWORD WINAPI serial_writer(void* argument) {
             serial->tx.hEvent = event;
             ResetEvent(event);
         }
-        complete = WriteFile(serial->dev, serial->sending, (DWORD)count, &sent, &serial->tx);
+        complete = WriteFile(serial->dev, buff, (DWORD)count, &sent, &serial->tx);
         if (!complete && GetLastError() == ERROR_IO_PENDING) {
             for (;;) {
                 DWORD wait = drain_wait(serial);
