@@ -25,9 +25,9 @@ class PlatformRulesTests(unittest.TestCase):
         exceptions = patch.object(rules, "EXCEPTIONS", {})
         exceptions.start()
         self.addCleanup(exceptions.stop)
-        socket_exceptions = patch.object(rules, "DIRECT_EXCEPTIONS", {})
-        socket_exceptions.start()
-        self.addCleanup(socket_exceptions.stop)
+        direct_exceptions = patch.object(rules, "DIRECT_EXCEPTIONS", {})
+        direct_exceptions.start()
+        self.addCleanup(direct_exceptions.stop)
 
     def check_source(self, source, file="src/example.c"):
         """Write a source fixture and return its boundary violations."""
@@ -230,14 +230,14 @@ class PlatformRulesTests(unittest.TestCase):
             [],
         )
 
-    def test_socket_literals_comments_and_substrings(self):
+    def test_direct_literals_comments_and_substrings(self):
         """Mask comments and literals and require complete identifier tokens."""
         self.assertEqual(
             self.check_source("/* socket */ \"socket\"; 'socket'; // closesocket\nmy_socket();\n"),
             [],
         )
 
-    def test_socket_continuation(self):
+    def test_direct_continuation(self):
         """Keep token diagnostics on their physical continuation line."""
         self.assertEqual(
             self.check_source("#define CREATE \\\n socket\n"),
@@ -250,7 +250,7 @@ class PlatformRulesTests(unittest.TestCase):
             ],
         )
 
-    def test_socket_exceptions(self):
+    def test_direct_exceptions(self):
         """Check token and include exceptions separately and report stale entries."""
         exceptions = {
             ("src/example.c", "socket"): "test",
@@ -266,8 +266,8 @@ class PlatformRulesTests(unittest.TestCase):
                 ],
             )
 
-    def test_socket_backends_and_tests_excluded(self):
-        """Backend and test files may use socket APIs directly."""
+    def test_backends_and_tests_excluded(self):
+        """Backend and test files may use platform APIs directly."""
         for backend in ("posix", "win32"):
             (self.root / f"src/platform/{backend}/net.c").write_text("socket();\n")
         (self.root / "tests").mkdir()
