@@ -379,7 +379,7 @@ workers.
 ### 5.5 Serial ports
 
 The internal `plat_serial.h` owns an opaque `plat_serial_t`. Shared code keeps
-path parsing (`port:baud:bits:parity:stop:flow#tcpport`), the table of 13 accepted
+path parsing (`port:brate:bsize:parity:stopb:fctr#tcpport`), the table of 13 accepted
 rates (300 through 921600), forwarding to TCP, the error flag and stream state.
 The backend owns the device descriptor or handle and any output worker.
 
@@ -454,10 +454,10 @@ checks its stop flag each iteration and requests shutdown on -1.
   input streams on stdin remains shared-code work. Sequential RINEX/BINEX
   readers use C stdio rather than this primitive.
 - POSIX retains the zero-timeout `select` on descriptor 0 followed by `read`.
-  Windows uses `_get_osfhandle(0)`, matching C stdio's descriptor after
-  redirection, rather than `GetStdHandle`. A temporary thread-local CRT invalid
-  parameter handler permits closed descriptors to return -1 and is immediately
-  restored. Invalid or unattached handles return -1.
+  Windows uses `GetStdHandle(STD_INPUT_HANDLE)`. The console program does not
+  redirect this handle itself; the C runtime keeps it in step with descriptor 0
+  (observed with `_dup2` and `_close`), so it also matches C stdio's standard
+  input. A missing handle (`NULL` or `INVALID_HANDLE_VALUE`) returns -1.
 - Windows classifies the handle with `GetFileType`. Pipes are read only up to
   `PeekNamedPipe`'s available count; zero available bytes means no data and a
   broken pipe means EOF. Disk files use `ReadFile`, with zero bytes meaning EOF.
@@ -468,7 +468,8 @@ checks its stop flag each iteration and requests shutdown on -1.
 - `main` calls `plat_stdio_binary()` before dispatching any subcommand or
   writing help. It does nothing on POSIX. Windows uses `_setmode` on descriptors
   0 and 1 to disable CRLF/control-Z translation for GNSS data and to make
-  standard output write LF alone, as on POSIX.
+  standard output write LF alone, as on POSIX. Each descriptor is switched only
+  when its corresponding process standard handle is present.
 - A separate wait primitive or blocked background stdin reader is unnecessary:
   polling preserves the watcher's stop check and joinable shutdown.
 
@@ -886,7 +887,7 @@ other findings go to future work.
   [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
   and [GetOverlappedResult](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult)
   (cancellation acknowledgement and storage lifetime),
-  [_get_osfhandle](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-osfhandle),
+  [GetStdHandle](https://learn.microsoft.com/en-us/windows/console/getstdhandle),
   [_setmode](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/setmode),
   [GetFileType](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletype),
   [PeekNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe)
