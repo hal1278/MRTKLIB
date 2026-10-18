@@ -638,10 +638,11 @@ are errors, independently of conditional exceptions:
 | `apps/rtkrcv/rcvrpc.c` | `arpa/inet.h` | RPC port (stage B) |
 
 The stream source has no conditional or direct-call exception left. Serial
-headers and feature macros live in its backend; standard input lives in
-`stdio.c`. Shared socket types and headers come through `plat_net.h`. The
-serial and standard-input checks use the same mechanism as the socket check,
-with no allowlist. No additional serial or stdin exceptions are needed.
+headers live in its backend; system feature macros come from the build.
+Standard input lives in `stdio.c`. Shared socket types and headers come through
+`plat_net.h`. The serial and standard-input checks use the same mechanism as the
+socket check, with no allowlist. No additional serial or stdin exceptions are
+needed.
 
 ### 7.3 Where the checks run
 

@@ -1,14 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#define __USE_MISC
-#ifndef CRTSCTS
-#define CRTSCTS 020000000000
-#endif
-#include <errno.h>
 #include <termios.h>
+#include <unistd.h>
 
 #include "plat_serial.h"
 
