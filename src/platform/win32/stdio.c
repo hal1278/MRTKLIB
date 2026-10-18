@@ -1,45 +1,22 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include <fcntl.h>
 #include <io.h>
-#include <stdint.h>
-#include <stdlib.h>
 #include <windows.h>
 
 #include "plat_stdio.h"
 
-/* This UCRT function is exported by the MinGW import library but absent from
- * some MinGW stdlib headers. Its documented declaration is:
- * https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-invalid-parameter-handler-set-thread-local-invalid-parameter-handler
- */
-_CRTIMP _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(
-    _invalid_parameter_handler handler);
-
-static void __cdecl invalid_descriptor(const wchar_t* expression, const wchar_t* function, const wchar_t* file,
-                                       unsigned line, uintptr_t reserved) {
-    (void)expression;
-    (void)function;
-    (void)file;
-    (void)line;
-    (void)reserved;
-}
-
 int plat_stdin_read(void* buf, int size) {
     DWORD type, available, count, mode;
     HANDLE input;
-    _invalid_parameter_handler previous;
     if (size <= 0) return 0;
-    /* A closed CRT descriptor invokes the invalid-parameter handler before
-     * returning -1. Scope the handler to this thread and restore it immediately:
-     * https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/get-osfhandle
-     * https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/set-invalid-parameter-handler-set-thread-local-invalid-parameter-handler
-     */
-    previous = _set_thread_local_invalid_parameter_handler(invalid_descriptor);
-    input = (HANDLE)_get_osfhandle(0);
-    _set_thread_local_invalid_parameter_handler(previous);
-    if (input == NULL || input == INVALID_HANDLE_VALUE || input == (HANDLE)(intptr_t)-2) return -1;
-    /* Classify the CRT's handle, rather than GetStdHandle, which can refer to
-     * a different object after descriptor redirection:
-     * https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletype */
+    /* The process standard input. A console program does not redirect it
+     * itself, and the C runtime keeps it in step with descriptor 0 in console
+     * programs (observed with _dup2 and _close), so this is also C stdio's
+     * standard input. A missing handle is NULL or INVALID_HANDLE_VALUE:
+     * https://learn.microsoft.com/en-us/windows/console/getstdhandle */
+    input = GetStdHandle(STD_INPUT_HANDLE);
+    if (input == NULL || input == INVALID_HANDLE_VALUE) return -1;
+    /* https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletype */
     type = GetFileType(input);
     if (type == FILE_TYPE_PIPE) {
         /* Read only available bytes; an empty open pipe is not EOF. A broken
@@ -69,11 +46,16 @@ int plat_stdin_read(void* buf, int size) {
     return (int)count;
 }
 
+static int valid(DWORD which) {
+    HANDLE handle = GetStdHandle(which);
+    return handle != NULL && handle != INVALID_HANDLE_VALUE;
+}
+
 void plat_stdio_binary(void) {
-    /* Binary mode disables CRLF and control-Z translation in C stdio:
+    /* Binary mode disables CRLF and control-Z translation in C stdio. A
+     * missing standard handle has no descriptor, and _setmode would invoke the
+     * invalid-parameter handler for it:
      * https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/setmode */
-    _invalid_parameter_handler previous = _set_thread_local_invalid_parameter_handler(invalid_descriptor);
-    _setmode(0, _O_BINARY);
-    _setmode(1, _O_BINARY);
-    _set_thread_local_invalid_parameter_handler(previous);
+    if (valid(STD_INPUT_HANDLE)) _setmode(0, _O_BINARY);
+    if (valid(STD_OUTPUT_HANDLE)) _setmode(1, _O_BINARY);
 }
