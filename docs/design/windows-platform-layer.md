@@ -419,11 +419,13 @@ The backend owns the device descriptor or handle and any output worker.
   bounded ring; a Win32 thread sends 4096-byte chunks, sleeping on an event when
   empty and waking on input or close. A device write failure is sticky.
 - `plat_serial_close(NULL)` does nothing. Close releases all device resources
-  before returning so immediate reopen works. Windows drains until empty, 1000 ms
-  without progress, or 10000 ms total (enough for the largest receiver command
-  buffer, 4096 bytes, at 4800 bit/s and above). Each device write returns after
-  100 ms with what it sent, so progress shows several times within the stall
-  limit even when a chunk takes longer to send;
+  before returning so immediate reopen works. Windows drains until empty or
+  10000 ms total, as RTKLIB waits for its writer thread (enough for the largest
+  receiver command buffer, 4096 bytes, at 4800 bit/s and above); the limit is
+  reached only when flow control holds the output or a large backlog meets a
+  slow line. There is no shorter no-progress limit: USB serial drivers complete
+  writes per block (about 4 KB with an FTDI converter, over 4 s at 9600 bit/s),
+  so no write may complete for seconds while the line is still sending;
   after the drain deadline pending I/O is cancelled and its completion is
   acknowledged, then the worker is joined and all handles and memory released.
   These are drain bounds under flow control, plus cancellation and scheduling:
@@ -697,6 +699,12 @@ cost.
 - Sleep intervals follow the system timer resolution.
 - Data still unsent when a socket is closed at process exit may be lost
   (sockets are closed without `shutdown()`).
+- Closing a serial port may drop the last bytes written just before it with
+  some USB serial converters: with an FTDI FT232R, the bytes still in the
+  converter (128 of 4096 at 9600 bit/s) did not arrive after the write had
+  completed. RTKLIB's Windows close has the same order (writes complete, then
+  the handle is closed). Whether other converters behave alike is not yet
+  measured.
 - Public structures contain pthread types; MSVC is not supported.
 
 ## 9. Stages
@@ -825,7 +833,7 @@ works.
   to each other (TX to RX, RTS to CTS, ground) also show setting mismatches,
   both directions at once, and the flow-control stall: when one side stops
   reading, its RTS holds the other side's output, and that side's close must
-  return after the no-progress limit.
+  return after the drain limit.
 - **Encoding:** opening a file whose path contains non-ASCII characters, given
   in a TOML file and through RPC.
 

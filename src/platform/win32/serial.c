@@ -8,16 +8,15 @@
 #include "plat_serial.h"
 
 #define SERIAL_CHUNK 4096
-/* Close drains the buffered output until it is empty, no byte has gone out for
- * SERIAL_STALL_MS (flow control holds the line or the device is gone), or
- * SERIAL_DRAIN_MS have passed. 10 s sends the largest receiver command buffer
- * (MAXRCVCMD, 4096 bytes) at 4800 bit/s and above. Each device write returns
- * after SERIAL_WRITE_TIMEOUT_MS with what it sent, so progress is recorded
- * several times within the stall limit even when one chunk takes longer than
- * that to send (a 4096-byte chunk takes about 4.3 s at 9600 bit/s). */
-#define SERIAL_STALL_MS 1000
+/* Close drains the buffered output until it is empty or SERIAL_DRAIN_MS have
+ * passed, as RTKLIB waits for its writer thread. 10 s sends the largest
+ * receiver command buffer (MAXRCVCMD, 4096 bytes) at 4800 bit/s and above; it
+ * is reached only when flow control holds the output or a large backlog meets
+ * a slow line. There is no shorter no-progress limit: USB serial drivers take
+ * whole blocks and complete writes per block (about 4 KB, over 4 s at
+ * 9600 bit/s with an FTDI converter), so no write may complete for seconds
+ * while the line is still sending. */
 #define SERIAL_DRAIN_MS 10000
-#define SERIAL_WRITE_TIMEOUT_MS 100
 
 struct plat_serial {
     HANDLE dev, worker, work, closing_event;
@@ -26,7 +25,7 @@ struct plat_serial {
     unsigned char *queue, received[SERIAL_CHUNK];
     int capacity, head, count, failed, closing, rx_pending;
     DWORD rx_count, rx_offset;
-    ULONGLONG close_start, last_progress;
+    ULONGLONG close_start;
 };
 
 int plat_serial_device_path(char* path, int size, const char* port) {
@@ -38,20 +37,15 @@ int plat_serial_device_path(char* path, int size, const char* port) {
 }
 
 static DWORD drain_wait(plat_serial_t* serial) {
-    ULONGLONG now, total, idle;
+    ULONGLONG total;
     DWORD wait = INFINITE;
     EnterCriticalSection(&serial->lock);
     if (serial->closing) {
         /* Sample after acquiring the timestamps: close may just have started
          * on another thread. GetTickCount64 measures elapsed uptime:
          * https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/nf-sysinfoapi-gettickcount64 */
-        now = GetTickCount64();
-        total = now - serial->close_start;
-        idle = now - serial->last_progress;
-        wait = total >= SERIAL_DRAIN_MS || idle >= SERIAL_STALL_MS
-                   ? 0
-                   : (DWORD)((SERIAL_DRAIN_MS - total < SERIAL_STALL_MS - idle) ? SERIAL_DRAIN_MS - total
-                                                                                : SERIAL_STALL_MS - idle);
+        total = GetTickCount64() - serial->close_start;
+        wait = total >= SERIAL_DRAIN_MS ? 0 : (DWORD)(SERIAL_DRAIN_MS - total);
     }
     LeaveCriticalSection(&serial->lock);
     return wait;
@@ -116,7 +110,6 @@ static DWORD WINAPI serial_writer(void* argument) {
         if (sent > 0) {
             serial->head = (int)(((size_t)serial->head + sent) % serial->capacity);
             serial->count -= (int)sent;
-            serial->last_progress = GetTickCount64();
         }
         LeaveCriticalSection(&serial->lock);
         if (!complete) break;
@@ -186,11 +179,10 @@ int plat_serial_open(plat_serial_t** out, const char* path, const plat_serial_pa
     settings.XoffChar = 0x13;
     settings.ErrorChar = settings.EofChar = settings.EvtChar = 0;
     SetCommState(serial->dev, &settings);
-    /* MAXDWORD/0/0 reads return immediately, even with no bytes. A finite
-     * write timeout permits flow-control stalls to complete without progress:
+    /* MAXDWORD/0/0 reads return immediately, even with no bytes; writes have no
+     * time limit (close cancels them after the drain bound):
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-commtimeouts */
     timeouts.ReadIntervalTimeout = MAXDWORD;
-    timeouts.WriteTotalTimeoutConstant = SERIAL_WRITE_TIMEOUT_MS;
     if (!SetCommTimeouts(serial->dev, &timeouts)) goto failed;
     /* Discard both directions, matching the POSIX input/output flush:
      * https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-purgecomm */
@@ -292,7 +284,7 @@ void plat_serial_close(plat_serial_t* serial) {
     if (!serial) return;
     EnterCriticalSection(&serial->lock);
     serial->closing = 1;
-    serial->close_start = serial->last_progress = GetTickCount64();
+    serial->close_start = GetTickCount64();
     LeaveCriticalSection(&serial->lock);
     SetEvent(serial->closing_event);
     SetEvent(serial->work);

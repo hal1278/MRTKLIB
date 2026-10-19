@@ -84,10 +84,9 @@ int plat_serial_write(plat_serial_t* serial, const void* buff, int n);
  * @note The port can be opened again immediately on return. POSIX closes
  *       directly; buffered output on Windows has a bounded drain before any
  *       remaining output is cancelled and discarded. No device worker survives.
- * @note Windows stops draining after 1000 ms without progress or 10000 ms in
- *       total, whichever comes first. Each device write returns after at most
- *       100 ms with what it sent, so a slow line still shows progress.
- *       Cancellation and thread join finish before freeing storage. These
+ * @note Windows drains until the buffer is empty or 10000 ms have passed; the
+ *       limit is reached only when flow control holds the output or a large
+ *       backlog meets a slow line. Cancellation and thread join finish before freeing storage. These
  *       limits bound draining under flow control; Windows gives no hard time
  *       bound for a driver to acknowledge cancellation or for scheduling:
  *       https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex
