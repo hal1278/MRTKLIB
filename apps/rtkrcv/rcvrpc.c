@@ -5,7 +5,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +26,8 @@
 #include "mrtklib/mrtk_trace.h"
 #include "mrtklib/mrtk_version.h"
 #include "plat_compat.h"
+#include "plat_stdio.h"
+#include "plat_time.h"
 #include "rcvjson.h"
 
 #define RPC_MESSAGE_MAX 65536
@@ -769,28 +770,19 @@ static int log_message(const struct mg_connection* connection, const char* messa
 
 static void* watch_stdin(void* arg) {
     rcvrpc_t* rpc = arg;
-    struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
     for (;;) {
-        int stop, status;
+        int stop, n;
         char discarded[1024];
         pthread_mutex_lock(&rpc->lock);
         stop = rpc->stopping;
         pthread_mutex_unlock(&rpc->lock);
         if (stop) break;
-        status = poll(&fd, 1, 100);
-        if (status < 0 && errno == EINTR) continue;
-        if (status < 0 || (status > 0 && (fd.revents & (POLLERR | POLLNVAL)))) {
+        n = plat_stdin_read(discarded, sizeof(discarded));
+        if (n < 0) {
             rcvcmd_request_shutdown(rpc->cmd);
             break;
         }
-        if (status > 0 && (fd.revents & (POLLIN | POLLHUP))) {
-            ssize_t n = read(STDIN_FILENO, discarded, sizeof(discarded));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) {
-                rcvcmd_request_shutdown(rpc->cmd);
-                break;
-            }
-        }
+        if (!n) plat_sleepms(100);
     }
     return NULL;
 }

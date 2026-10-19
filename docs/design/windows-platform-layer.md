@@ -152,14 +152,16 @@ src/platform/
   plat_compat.h       plat_mkdir, plat_unsetenv contracts (implemented)
   plat_time.h         plat_tickget, plat_sleepms contracts (implemented)
   plat_net.h          socket primitive contracts (implemented)
+  plat_serial.h       serial device contracts (implemented)
+  plat_stdio.h        standard input and binary mode contracts (implemented)
   plat_*.h            remaining service contracts (planned)
   posix/
     compat.c          plat_mkdir, plat_unsetenv (implemented)
     time.c            plat_tickget, plat_sleepms (implemented)
     path.c            path splitting, directory creation
     net.c             socket primitives (implemented on both backends)
-    serial.c          serial device
-    stdio.c           standard input, binary mode, terminal detection
+    serial.c          serial device (implemented on both backends)
+    stdio.c           standard input and binary mode (implemented on both backends)
     signal.c          shutdown requests, crash handler
     random.c          OS entropy
     file.c            64-bit seek and tell (stage B)
@@ -171,8 +173,8 @@ src/platform/
 
 - Both directories contain the same set of files. A missing Windows port is a
   stub file, never a missing file, so the file lists can be compared.
-- The implemented `compat.c`, `time.c` and `net.c` sources compile into the C11 OBJECT
-  library `mrtk_platform`. Its objects are included in the static `mrtklib`
+- The implemented `compat.c`, `time.c`, `net.c`, `serial.c` and `stdio.c` sources compile into the
+  C11 OBJECT library `mrtk_platform`. Its objects are included in the static `mrtklib`
   archive by linking the OBJECT library with `target_link_libraries`. Platform
   contract tests link only
   `mrtk_platform`, so they can build before the rest of the library is portable.
@@ -184,7 +186,8 @@ src/platform/
 - Type definitions that differ (the socket handle type, `socklen_t`,
   `fd_set`) live in a per-OS header that the include path selects, so no
   header needs `#if` to choose them.
-- `plat_compat.h`, `plat_time.h`, `plat_net.h`, `compat.c`, `time.c`, `net.c`
+- `plat_compat.h`, `plat_time.h`, `plat_net.h`, `plat_serial.h`,
+  `plat_stdio.h`, `compat.c`, `time.c`, `net.c`, `serial.c`, `stdio.c`
   and the two `net_types.h` headers are implemented; internal functions use
   the `plat_` prefix. The remaining files in
   the tree are planned; their names are fixed as each service is implemented.
@@ -192,10 +195,10 @@ src/platform/
 ### 4.2 Stubs
 
 A service that a stage has not ported yet has a Windows file whose functions
-fail with an explicit message such as "serial ports are not supported in this
-build". The executable links, the subcommands that do not use the service work,
+fail with an explicit unsupported-service message. The executable links, the subcommands that do not use the service work,
 and a user who reaches the service gets a clear error instead of a crash or a
-silent failure.
+silent failure. Serial devices and standard input are implemented on both
+backends; neither service has a stub. Terminal detection remains planned.
 
 ### 4.3 Build selection
 
@@ -375,58 +378,102 @@ workers.
 
 ### 5.5 Serial ports
 
-The serial device is one platform part with four operations; parsing the path
-(`port:baud:bits:parity:stop:flow#tcpport`), the table of accepted bit rates,
-forwarding received data to a TCP port and the stream state stay shared. The
-device is an opaque pointer owned by the backend: the shared serial structure
-keeps only the shared fields, and the backend keeps its descriptor or handle
-and any writer state behind the pointer.
+The internal `plat_serial.h` owns an opaque `plat_serial_t`. Shared code keeps
+path parsing (`port:brate:bsize:parity:stopb:fctr#tcpport`), the table of 13 accepted
+rates (300 through 921600), forwarding to TCP, the error flag and stream state.
+The backend owns the device descriptor or handle and any output worker.
 
-- **Open** takes the parsed parameters and fails for an unsupported bit rate or
-  a device that cannot be opened. POSIX opens `/dev/<port>`; Windows opens the
-  device path `\\.\<port>`, so users write `COM3:115200:8:n:1` on Windows and
-  `ttyUSB0:115200:8:n:1` on Linux. The table of 13 accepted rates stays shared
-  and identical on both systems; a backend rejects a rate its OS cannot set.
-- **Read** never waits. It returns the number of bytes (> 0), 0 for no data,
-  or a negative value for a failure.
-- **Write** never blocks the caller (the positioning thread). It returns the
-  number of bytes accepted or a negative value for a failure. How the Windows
-  backend achieves this (a writer thread with a buffer, as in RTKLIB, or
-  overlapped I/O) is not part of the contract.
-- **Close** must allow the same port to be opened again immediately; changing
-  the bit rate at run time closes and reopens the stream.
+- `plat_serial_params_t` carries the parsed path fields under the names of
+  the `stropen` documentation, `brate`, `bsize`, upper-case `parity`, `stopb`
+  and `fctr` (as a flag), plus `read`, `write` and `buffsize`. Seven bits means
+  seven, otherwise eight; O/E selects parity, otherwise none; two stop bits
+  means two, otherwise one. Nonzero `fctr` enables RTS/CTS. Neither access
+  flag means read only. POSIX ignores `buffsize`; Windows uses at least
+  4096 bytes and otherwise the requested size (the stream passes `buffsize`).
+- `plat_serial_device_path` prefixes `/dev/` on POSIX and `\\.\` on Windows,
+  including COM10 and higher. Both copy at most `size - 6` port characters,
+  returning 0 or -1 for a buffer smaller than six bytes. Messages use this path:
+  success is the device path; failure is `"%s open error (%d)"`.
+- `plat_serial_open` returns 0, `PLAT_SERIAL_UNSUPPORTED_RATE` (-2), or
+  `PLAT_SERIAL_FAILED` (-1) with the native error in its output argument
+  (`errno` or `GetLastError()`, whose numbers differ). Unsupported rates are
+  rejected before opening. POSIX maps available baud constants, with conditional
+  high-rate constants confined to its backend. Windows rejects non-positive
+  rates; positive rates are left to the driver. Shared code maps unsupported
+  rates to `"bitrate error (%d)"`.
+- POSIX retains `O_NOCTTY | O_NONBLOCK`, the termios block with ORed `c_cflag`,
+  ignored settings return values and `tcflush`. Windows uses exclusive
+  `CreateFile` with `OPEN_EXISTING` and `FILE_FLAG_OVERLAPPED`. `GetCommState` /
+  `SetCommState` failures also do not fail the open, preserving tolerance of
+  devices that reject configuration. Every DCB raw-mode and handshake field is
+  set explicitly: binary I/O, selected data/parity/stop bits, RTS/CTS only when
+  requested, otherwise asserted RTS; asserted DTR, no DSR or software flow
+  control, no null stripping or abort-on-error. Timeouts make reads immediate.
+- `plat_serial_read` never waits: bytes (> 0), 0 for no data, negative for a
+  failure; interrupted or would-block calls return 0. Windows uses a persistent
+  4096-byte read buffer and an independent overlapped request, polling completion
+  without waiting. This avoids serialization behind an outstanding write.
+- `plat_serial_write` never waits for device I/O in the caller. It returns
+  accepted bytes (0 through the request size), negative on failure; interrupted
+  or would-block calls accept 0. POSIX writes directly. Windows copies into a
+  bounded ring; a Win32 thread sends 4096-byte chunks, sleeping on an event when
+  empty and waking on input or close. A device write failure is sticky.
+- `plat_serial_close(NULL)` does nothing. Close releases all device resources
+  before returning so immediate reopen works. Windows drains until empty or
+  10000 ms total, as RTKLIB waits for its writer thread (enough for the largest
+  receiver command buffer, 4096 bytes, at 4800 bit/s and above); the limit is
+  reached only when flow control holds the output or a large backlog meets a
+  slow line. There is no shorter no-progress limit: USB serial drivers complete
+  writes per block (about 4 KB with an FTDI converter, over 4 s at 9600 bit/s),
+  so no write may complete for seconds while the line is still sending;
+  after the drain deadline pending I/O is cancelled and its completion is
+  acknowledged, then the worker is joined and all handles and memory released.
+  These are drain bounds under flow control, plus cancellation and scheduling:
+  Windows does not promise a hard deadline for an unresponsive driver to
+  acknowledge cancellation. Storage is never freed with pending I/O or a live
+  worker. Native receiver checks must confirm normal drain and reopen behavior.
+- `plat_serial_id` supplies the integer used by traces and `strstatx`'s
+  `dev = %d`: the POSIX descriptor, or the Windows handle cast to `int`.
+  [Microsoft documents 32 significant handle bits](https://learn.microsoft.com/en-us/windows/win32/winprog64/interprocess-communication).
 
-The contract distinguishes "no data" from "failure" even though the shared code
-currently treats a read failure as "no data". That keeps a later fix of the
-existing read and write status handling in one shared place.
+Shared code continues to map read failures to no data and continues to return
+0 from `writeserial`, setting its error when fewer than requested bytes are
+accepted. Those known defects remain separate changes.
 
 ### 5.6 Standard input
 
-The non-blocking standard input primitive has two users: a file stream with an
-empty path reads its data from it, and `--exit-on-stdin-eof` watches it to end
-the process when the parent closes the pipe. It reads without waiting and
-returns the number of bytes (> 0), 0 for no data, or -1 for end of file or an
-error. The watcher's 100 ms loop and its shutdown request stay in shared code.
-(The RINEX and BINEX readers can also read standard input, sequentially through
-C stdio, when given an empty file name; they do not use the primitive.)
+`plat_stdio.h` declares `plat_stdin_read(void*, int)` and `plat_stdio_binary()`.
+The non-blocking reader has two users: a file stream with an empty path and the
+RPC adapter's `watch_stdin` for `--exit-on-stdin-eof`. It returns bytes (> 0), 0
+for no data, or -1 for EOF or an error, including invalid standard input.
+Would-block and interrupted calls return 0; a non-positive size returns 0.
+The file stream maps -1 back to 0, preserving its current never-ending behavior.
+The RPC watcher discards bytes, sleeps with `plat_sleepms(100)` on no data,
+checks its stop flag each iteration and requests shutdown on -1.
 
-- Standard input should have one reader at a time. Today the command layer
-  refuses only the conflict with `--exit-on-stdin-eof`; two input streams that
-  both read standard input are not refused (a known limitation on every
-  platform). The rule is the same on every OS, so a check belongs in shared
-  code, not in the platform layer, which does not count readers.
-- At start-up the backend switches standard input and output to binary mode.
-  The Windows C runtime opens them in text mode, which would translate line
-  ends and treat byte 0x1A as end of file in binary GNSS data.
-- The first Windows version supports pipes and files. A console as standard
-  input is not supported (a GUI starts `mrtk` with a pipe). An invalid handle
-  returns -1, as POSIX does for an invalid descriptor.
-- A separate "wait until readable" primitive was rejected: on Windows it would
-  poll pipes anyway and has no clear meaning for consoles and files. A callback
-  from a backend thread was rejected too: a blocked read on Windows can only be
-  ended with `CancelSynchronousIo` and a wait for the cancellation, which adds
-  thread coordination to the backend, while polling keeps the watcher joinable
-  at shutdown as on POSIX.
+- The layer has one reader at a time and does not coordinate readers. The command
+  layer refuses conflicts with `--exit-on-stdin-eof`; refusing two ordinary
+  input streams on stdin remains shared-code work. Sequential RINEX/BINEX
+  readers use C stdio rather than this primitive.
+- POSIX retains the zero-timeout `select` on descriptor 0 followed by `read`.
+  Windows uses `GetStdHandle(STD_INPUT_HANDLE)`. The console program does not
+  redirect this handle itself; the C runtime keeps it in step with descriptor 0
+  (observed with `_dup2` and `_close`), so it also matches C stdio's standard
+  input. A missing handle (`NULL` or `INVALID_HANDLE_VALUE`) returns -1.
+- Windows classifies the handle with `GetFileType`. Pipes are read only up to
+  `PeekNamedPipe`'s available count; zero available bytes means no data and a
+  broken pipe means EOF. Disk files use `ReadFile`, with zero bytes meaning EOF.
+  A character device with a successful `GetConsoleMode` returns no data without
+  consuming console input. Other character devices (including `NUL`) use
+  `ReadFile`; unknown types fail. The first implementation supports pipes and
+  files, leaving interactive input to the console feature.
+- `main` calls `plat_stdio_binary()` before dispatching any subcommand or
+  writing help. It does nothing on POSIX. Windows uses `_setmode` on descriptors
+  0 and 1 to disable CRLF/control-Z translation for GNSS data and to make
+  standard output write LF alone, as on POSIX. Each descriptor is switched only
+  when its corresponding process standard handle is present.
+- A separate wait primitive or blocked background stdin reader is unnecessary:
+  polling preserves the watcher's stop check and joinable shutdown.
 
 ### 5.7 Terminal detection
 
@@ -541,7 +588,7 @@ terminal device with termios and raw descriptors. It becomes a feature (section
 |---|---|
 | Conditional macros | Shared code contains no conditional compilation on a macro that the system headers or the compiler of a supported toolchain define. The set of such macros is collected from the toolchains themselves (`-dM -E` over the system headers that the shared code includes, on Linux and on the UCRT64 cross toolchain), plus a short list of platform and compiler names that applies whichever compilers were probed: those of platforms that are not built (`__APPLE__`, `__MACH__`, `_MSC_VER`, `__FreeBSD__`, `__CYGWIN__`) and the main names of the supported ones (`_WIN32`, `_WIN64`, `__MINGW32__`, `__MINGW64__`, `__linux__`, `__unix__`), so that a run with only the host compiler still catches them. Compiler macros used on purpose (`__GNUC__`, `__clang__`, `__cplusplus`) are listed as allowed. Headers of external libraries (CivetWeb, yyjson) are not part of the probe. Checking names alone was rejected: the inventory found OS conditionals (`CLOCK_MONOTONIC_RAW`, `B460800`, `CRTSCTS`) that no list of OS names would contain |
 | Public headers | Public headers include no OS header except `<pthread.h>` |
-| Direct calls | For sockets, rejects the identifiers of the platform rows of section 5.4 and direct includes of the socket system headers (exceptions below). The direct calls themselves are not listed in the script: the catalog of section 5.4 is the single list, and adding a direct call means adding a row there and having it reviewed (section 2.2) |
+| Direct calls | For sockets, serial devices and standard input, rejects the identifiers of the platform rows of section 5.4 and the serial/standard-input identifiers and system headers listed below. The direct calls themselves are not listed in the script: the catalog of section 5.4 is the single list, and adding a direct call means adding a row there and having it reviewed (section 2.2) |
 | Cross build | The MinGW-w64 UCRT64 cross build compiles and links `mrtk.exe` |
 | Backend parity | `src/platform/posix/` and `src/platform/win32/` contain the same file names |
 
@@ -555,23 +602,25 @@ moves its code:
 
 | File | Macros | Removed with |
 |---|---|---|
-| `src/stream/mrtk_stream.c` | `CRTSCTS`, `B460800`, `B921600` | serial device (stage B) |
 | `apps/rtkrcv/rcvrpc.c` | `__linux__` | entropy service (stage B) |
 | `apps/rtkrcv/rcvcmd.c` | `_WIN32` | process launcher (stage B) |
 | `src/stream/ntrip_chunk.h` | `_WIN32`, `_WIN64` (maps `strncasecmp` for MSVC) | removed when MinGW is shown not to need it, or kept documented until an MSVC build |
 
-The socket direct-call check tokenizes shared code with comments and string
+The direct-call check tokenizes shared code with comments and string
 and character literals masked, and splices continuations while retaining
 physical line numbers. It rejects these platform identifiers:
 `socket`, `closesocket`, `ioctlsocket`, `fcntl`, `SO_RCVTIMEO`, `SO_SNDTIMEO`,
 `SO_REUSEADDR`, `SO_ERROR`, `WSAStartup`, `WSACleanup`, `WSAGetLastError`,
-`WSASetLastError`, `FIONBIO`. `close` and `O_NONBLOCK` also serve files and the
-serial device, so they are not checked.
+`WSASetLastError`, `FIONBIO` (use `plat_net.h`); serial identifiers
+`termios`, `tcgetattr`, `tcsetattr`, `tcflush`, `cfsetispeed`, `cfsetospeed`,
+`O_NOCTTY`, `CRTSCTS` (use `plat_serial.h`); and `STDIN_FILENO` (use
+`plat_stdio.h`). `close` and `O_NONBLOCK` also serve files, so are not checked.
 
 It also rejects direct includes of `sys/socket.h`, `netinet/in.h`,
 `netinet/tcp.h`, `arpa/inet.h`, `netdb.h`, `winsock2.h`, and `ws2tcpip.h`;
 shared code includes `plat_net.h` instead. `sys/select.h` and `sys/time.h`
-remain allowed for standard input and other time users.
+remain allowed for other socket and time users. `termios.h` is rejected in
+shared code, which includes `plat_serial.h` instead.
 
 The check does not enumerate the allowed direct calls. A complete allowlist
 would need either a second copy of the catalog plus name lists of every socket
@@ -581,18 +630,22 @@ unrelated services through `windows.h`. A new direct call whose meaning
 differs on Windows is therefore caught by review against the catalog and by the
 Windows tests, not by this script.
 
-Socket exceptions are exact file/token or file/header pairs; unused entries
+Service exceptions are exact file/token or file/header pairs; unused entries
 are errors, independently of conditional exceptions:
 
 | File | Identifiers or headers | Removed with |
 |---|---|---|
 | `apps/rtkrcv/rtkrcv.c` | `socket`, `SO_REUSEADDR`; `arpa/inet.h`, `netdb.h`, `netinet/in.h`, `netinet/tcp.h`, `sys/socket.h` | console feature files |
-| `apps/rtkrcv/vt.c` | `arpa/inet.h`, `netdb.h`, `netinet/in.h`, `netinet/tcp.h`, `sys/socket.h` | console feature files |
+| `apps/rtkrcv/vt.c` | `arpa/inet.h`, `netdb.h`, `netinet/in.h`, `netinet/tcp.h`, `sys/socket.h`; `termios.h`, `termios`, `tcgetattr`, `tcsetattr` | console feature files |
+| `apps/rtkrcv/vt.h` | `termios.h`, `termios` | console feature files |
 | `apps/rtkrcv/rcvrpc.c` | `arpa/inet.h` | RPC port (stage B) |
 
-The stream source needs no socket exception. Its `fcntl.h`, `termios.h`,
-`__USE_MISC` and `CRTSCTS` stay with the serial device; `sys/select.h`,
-`sys/time.h` and `unistd.h` still serve standard input or file/device I/O.
+The stream source has no conditional or direct-call exception left. Serial
+headers live in its backend; system feature macros come from the build.
+Standard input lives in `stdio.c`. Shared socket types and headers come through
+`plat_net.h`. The serial and standard-input checks use the same mechanism as the
+socket check, with no allowlist. No additional serial or stdin exceptions are
+needed.
 
 ### 7.3 Where the checks run
 
@@ -611,7 +664,7 @@ python3 scripts/checks/check_platform_rules.py --cc cc \
 The script collects macros from each compiler's available system headers,
 prints violations as `file:line: message`, and exits with status 1 for any
 violation or failed macro collection (0 otherwise). It also rejects stale
-conditional and socket exceptions, enforces the socket token/include boundary,
+conditional and service exceptions, enforces the token/include boundaries,
 checks public includes against C11 plus `pthread.h`,
 and compares backend file names. It is not registered as a ctest test.
 
@@ -646,18 +699,25 @@ cost.
 - Sleep intervals follow the system timer resolution.
 - Data still unsent when a socket is closed at process exit may be lost
   (sockets are closed without `shutdown()`).
+- Closing a serial port may drop the last bytes written just before it with
+  some USB serial converters: with an FTDI FT232R, the bytes still in the
+  converter (about 130 of 4096 at 9600 bit/s) did not arrive after the write had
+  completed. RTKLIB's Windows close has the same order (writes complete, then
+  the handle is closed). Whether other converters behave alike is not yet
+  measured.
 - Public structures contain pthread types; MSVC is not supported.
 
 ## 9. Stages
 
 | Stage | Content | Build | Supported on Windows |
 |---|---|---|---|
-| A | Class 2a fixes; layer skeleton with stubs; `compat`, time and path services; socket primitives in both backends; UTF-8 manifest; the checks of section 7; POSIX-only tests built only on POSIX (section 10) | `MRTK_WITH_RPC=OFF`, `MRTK_WITH_CONSOLE=OFF` | `post`, `convert`, `ssr2osr`, `ssr2obs`, `bias`, `dump`, `l6extract` |
-| B | Socket follow-ups listed below, serial, standard input, terminal detection, shutdown requests, entropy and environment, the process launcher, 64-bit file positions; tests that drive `mrtk run` through RPC | RPC on | `mrtk run` driven by RPC |
+| A | Class 2a fixes; layer skeleton with stubs; `compat`, time and path services; socket primitives, serial devices and standard input in both backends; UTF-8 manifest; the checks of section 7; POSIX-only tests built only on POSIX (section 10) | `MRTK_WITH_RPC=OFF`, `MRTK_WITH_CONSOLE=OFF` | `post`, `convert`, `ssr2osr`, `ssr2obs`, `bias`, `dump`, `l6extract` |
+| B | Socket follow-ups listed below, terminal detection, shutdown requests (including Ctrl+C), entropy and environment, the process launcher, 64-bit file positions; tests that drive `mrtk run` through RPC | RPC on | `mrtk run` driven by RPC |
 | C | Console close handling with clean-up; remaining relay needs | RPC on | `relay`, `cssr2rtcm3` |
 
-Socket primitives are implemented on both backends in stage A; no socket
-stub is used. Stage B retains the maximum-size UDP read buffer, changing
+Sockets, serial devices and standard input are implemented on both backends
+in stage A; none uses a stub. Ctrl+C remains with shutdown requests in stage B.
+Stage B retains the maximum-size UDP read buffer, changing
 `accept_nb()`'s "0 = no connection" sentinel as its own change, checking
 `inet_pton` before Winsock initialization in RPC, running the stream-level
 socket tests once the library links on Windows, and fixing the `%d` trace
@@ -674,8 +734,9 @@ works.
   backend (a pseudo-terminal opened as `pts/N:115200:8:n:1`), TCP client,
   server and UDP over loopback, the standard input EOF watcher, signal-driven
   shutdown, and a file stream whose path contains a single colon
-  (`.../C:/x.ubx`) with `::` options. Today no test opens a serial, TCP, UDP or
-  NTRIP stream.
+  (`.../C:/x.ubx`) with `::` options. Serial coverage includes access modes,
+  exact status text, descriptor closure and device loss; stdin includes an
+  invalid descriptor and its preserved stream state.
 - **Platform tests:** tests of the platform functions follow the backend
   layout. Tests of a contract that is the same on both systems (the tick never
   goes backwards, end of file on a pipe returns -1, loopback sockets, a serial
@@ -683,7 +744,7 @@ works.
   expected results differ (`a\b.obs` is one name on POSIX and a directory plus
   a file name on Windows; drive and UNC roots; a console versus `NUL`; serial
   device names) or that only mean something on Windows (non-ASCII paths through
-  the UTF-8 manifest, binary mode of standard input) live in
+  the UTF-8 manifest) live in
   `tests/platform/posix/` or `tests/platform/win32/`. The same CMake variable
   that selects the backend selects the directory, so these tests need no
   conditional compilation either.
@@ -714,6 +775,16 @@ works.
   fixture is asserted separately. Every port is assigned by binding port zero.
   Tests link only the platform objects (plus the thread test's pthread
   dependency), have `utest;platform` labels and bounded ctest timeouts.
+- **Serial and standard-input platform tests (stage A):** pipe data, an empty
+  open pipe, buffered data followed by EOF, an invalid descriptor, non-positive
+  size, disk EOF and C stdio binary input/output run on both backends. The
+  binary case checks CRLF, control-Z and LF-only output. Shared serial tests
+  check missing-device errors and NULL close. POSIX tests use a pseudo-terminal
+  for immediate reads, bidirectional I/O, close/reopen, path truncation and
+  unsupported rates without descriptor leakage. Windows tests check its device
+  namespace, truncation, non-positive rates, ERROR_FILE_NOT_FOUND and NUL EOF.
+  CMake selects the per-OS helper and tests through `MRTK_PLATFORM`; each case
+  has `utest;platform` labels, a 10 s timeout and links only `mrtk_platform`.
 - **On Windows, stage A:** a native MSYS2 UCRT64 build runs the C unit tests and
   the `post`-family regression tests, selected by label
   (`ctest -LE "realtime|console|rpc"`). The existing bash and Python tests are
@@ -738,9 +809,31 @@ works.
   regression to 32-bit positions shows only when the tests run on Windows;
   they run there at the end of each stage and for changes to the stream
   code.
-- **Serial on Windows:** a virtual COM port pair (a kernel driver such as
-  com0com; Windows 10 1607 and later load only signed drivers), a USB serial
-  adapter with TX and RX connected, or a receiver.
+- **Serial on Windows (stage A):** run the independently linked `serial_check`
+  with a receiver. It is built on both systems and is not a ctest. Usage:
+  `serial_check <port> <baud> [<seconds> [<hex bytes to send> [<hex prefix to expect>]]]`.
+  It prints the path/open result, reads and samples bytes, optionally sends a
+  command and looks for a reply prefix, closes and immediately reopens, reads
+  again, then queues up to 32768 zero bytes and times close. This confirms
+  read/write progress, command replies, immediate reuse and bounded draining
+  with the actual device/driver. Zero-byte flooding is a manual operation;
+  use a device whose protocol tolerates it. A USB virtual serial port (the
+  "USB" port of many receivers) communicates whatever bit rate, parity or
+  stop bits are set, so it shows only that open, read, write and reopen work
+  with its driver. Whether the settings take effect, and draining at a slow
+  rate, need a real UART (for example a receiver's UART behind a USB-serial
+  converter): the receiver answers at the right rate and not at a wrong one.
+- **Serial loopback (later):** a USB-serial converter with TX and RX
+  connected (and RTS and CTS for flow control) allows an opt-in Windows test
+  that runs only when an environment variable names the port: written bytes
+  are read back, the elapsed time shows the bit rate in effect, and close
+  drains and reopens at a slow rate. One UART sends and receives with the
+  same settings, so a parity or stop-bit mismatch does not show; converters
+  of several chip vendors show driver differences. Two converters connected
+  to each other (TX to RX, RTS to CTS, ground) also show setting mismatches,
+  both directions at once, and the flow-control stall: when one side stops
+  reading, its RTS holds the other side's output, and that side's close must
+  return after the drain limit.
 - **Encoding:** opening a file whose path contains non-ASCII characters, given
   in a TOML file and through RPC.
 
@@ -765,8 +858,11 @@ other findings go to future work.
 | A | Socket creation with Winsock initialization (including simultaneous first opens), close, last error, zero timeouts and reuse doing nothing: confirmed by native platform tests |
 | A | Successful non-blocking connect and immediately failing connect: confirmed by native platform tests |
 | A | Failed non-blocking connections are reported through the exception set: confirmed by the native platform test (refusal reported after 2.0 to 2.1 s) |
-| B | Serial read and write without blocking, and reopening after close |
-| B | End of file on a pipe as standard input when the parent exits; Ctrl+C |
+| A | Serial read/write without blocking, settings and reopening after close: confirmed with a receiver on its UART behind an FTDI converter (NMEA at the set rate, garbage at others, a command answered) and on its USB virtual serial port |
+| A | Drain at close: confirmed with two connected FTDI converters at 9600 bit/s (the drain runs until empty or 10 s; the converter drops about 130 bytes still in it at close, section 8) |
+| A | EOF on a pipe as standard input when the parent exits: confirmed by native platform tests |
+| A | LF-only lines on a console after binary mode: to confirm in a console window |
+| B | Ctrl+C: to confirm with the shutdown request service |
 | B | Terminal detection for a console, `NUL`, a pipe and mintty |
 | B | winpthreads behaviour under the server (condition waits, static initializers) |
 | B | The 10 ms server cycle with the default timer resolution |
@@ -805,3 +901,23 @@ other findings go to future work.
   (timeout type).
 - RTKLIB v2.4.3 b34 and MALIB 1.2.0: Win32 code in `src/stream.c`,
   `src/rtkcmn.c`, `src/rtksvr.c`, and the console application build files.
+- Serial and standard-input implementation references:
+  [CreateFile](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilea)
+  (device namespace, exclusive opens, overlapping reads and writes),
+  [DCB](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-dcb)
+  (raw mode and modem lines),
+  [COMMTIMEOUTS](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-commtimeouts)
+  (immediate reads and finite writes),
+  [PurgeComm](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-purgecomm),
+  [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex)
+  and [GetOverlappedResult](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult)
+  (cancellation acknowledgement and storage lifetime),
+  [GetStdHandle](https://learn.microsoft.com/en-us/windows/console/getstdhandle),
+  [_setmode](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/setmode),
+  [GetFileType](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfiletype),
+  [PeekNamedPipe](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe)
+  and [GetConsoleMode](https://learn.microsoft.com/en-us/windows/console/getconsolemode).
+  POSIX counterparts:
+  [open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html),
+  [read](https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html) and
+  [termios](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/termios.h.html).

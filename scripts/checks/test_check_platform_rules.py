@@ -25,9 +25,9 @@ class PlatformRulesTests(unittest.TestCase):
         exceptions = patch.object(rules, "EXCEPTIONS", {})
         exceptions.start()
         self.addCleanup(exceptions.stop)
-        socket_exceptions = patch.object(rules, "SOCKET_EXCEPTIONS", {})
-        socket_exceptions.start()
-        self.addCleanup(socket_exceptions.stop)
+        direct_exceptions = patch.object(rules, "DIRECT_EXCEPTIONS", {})
+        direct_exceptions.start()
+        self.addCleanup(direct_exceptions.stop)
 
     def check_source(self, source, file="src/example.c"):
         """Write a source fixture and return its boundary violations."""
@@ -162,8 +162,51 @@ class PlatformRulesTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(
                     self.check_source(f"{name};\n"),
-                    [("src/example.c", 1, f"shared code uses platform socket identifier {name}")],
+                    [
+                        (
+                            "src/example.c",
+                            1,
+                            f"shared code uses platform socket identifier {name}; use plat_net.h",
+                        )
+                    ],
                 )
+
+    def test_serial_and_stdin_identifiers(self):
+        """Each service names its replacement header in token diagnostics."""
+        for name in sorted(rules.SERIAL_PLATFORM | rules.STDIO_PLATFORM):
+            service, header = rules.PLATFORM_IDENTIFIERS[name]
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.check_source(f"{name};\n"),
+                    [
+                        (
+                            "src/example.c",
+                            1,
+                            f"shared code uses platform {service} identifier {name}; use {header}",
+                        )
+                    ],
+                )
+        self.assertEqual(self.check_source('/* termios */ "STDIN_FILENO"; my_tcsetattr();\n'), [])
+
+    def test_serial_headers(self):
+        """Serial includes use the same boundary and exception mechanism."""
+        for opening, closing in (("<", ">"), ('"', '"')):
+            self.assertEqual(
+                self.check_source(f"#include {opening}termios.h{closing}\n"),
+                [
+                    (
+                        "src/example.c",
+                        1,
+                        "shared code includes serial header termios.h; use plat_serial.h",
+                    )
+                ],
+            )
+        with patch.object(rules, "DIRECT_EXCEPTIONS", {("src/example.c", "termios.h"): "console"}):
+            self.assertEqual(self.check_source("#include <termios.h>\n"), [])
+            self.assertEqual(
+                self.check_source("/* termios.h */\n"),
+                [("src/example.c", 1, "stale platform exception for termios.h")],
+            )
 
     def test_socket_headers(self):
         """Reject socket system includes in both forms, but allow general headers."""
@@ -187,38 +230,44 @@ class PlatformRulesTests(unittest.TestCase):
             [],
         )
 
-    def test_socket_literals_comments_and_substrings(self):
+    def test_direct_literals_comments_and_substrings(self):
         """Mask comments and literals and require complete identifier tokens."""
         self.assertEqual(
             self.check_source("/* socket */ \"socket\"; 'socket'; // closesocket\nmy_socket();\n"),
             [],
         )
 
-    def test_socket_continuation(self):
+    def test_direct_continuation(self):
         """Keep token diagnostics on their physical continuation line."""
         self.assertEqual(
             self.check_source("#define CREATE \\\n socket\n"),
-            [("src/example.c", 2, "shared code uses platform socket identifier socket")],
+            [
+                (
+                    "src/example.c",
+                    2,
+                    "shared code uses platform socket identifier socket; use plat_net.h",
+                )
+            ],
         )
 
-    def test_socket_exceptions(self):
+    def test_direct_exceptions(self):
         """Check token and include exceptions separately and report stale entries."""
         exceptions = {
             ("src/example.c", "socket"): "test",
             ("src/example.c", "sys/socket.h"): "test",
         }
-        with patch.object(rules, "SOCKET_EXCEPTIONS", exceptions):
+        with patch.object(rules, "DIRECT_EXCEPTIONS", exceptions):
             self.assertEqual(self.check_source("#include <sys/socket.h>\nsocket();\n"), [])
             self.assertEqual(
                 self.check_source('"socket"; /* sys/socket.h */\n'),
                 [
-                    ("src/example.c", 1, "stale socket exception for socket"),
-                    ("src/example.c", 1, "stale socket exception for sys/socket.h"),
+                    ("src/example.c", 1, "stale platform exception for socket"),
+                    ("src/example.c", 1, "stale platform exception for sys/socket.h"),
                 ],
             )
 
-    def test_socket_backends_and_tests_excluded(self):
-        """Backend and test files may use socket APIs directly."""
+    def test_backends_and_tests_excluded(self):
+        """Backend and test files may use platform APIs directly."""
         for backend in ("posix", "win32"):
             (self.root / f"src/platform/{backend}/net.c").write_text("socket();\n")
         (self.root / "tests").mkdir()

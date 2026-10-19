@@ -58,6 +58,8 @@ add_library(mrtk_platform OBJECT
     src/platform/${MRTK_PLATFORM}/compat.c
     src/platform/${MRTK_PLATFORM}/time.c
     src/platform/${MRTK_PLATFORM}/net.c
+    src/platform/${MRTK_PLATFORM}/serial.c
+    src/platform/${MRTK_PLATFORM}/stdio.c
 )
 target_include_directories(mrtk_platform PRIVATE src/platform src/platform/${MRTK_PLATFORM})
 set_target_properties(mrtk_platform PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
@@ -399,6 +401,33 @@ if(NOT WIN32)
     set_tests_properties(utest_platform_net_pending PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# Serial and standard-input contracts link only the platform objects.
+set(_PLATFORM_IO_TESTS stdio_pipe stdio_empty stdio_eof stdio_invalid stdio_zero stdio_binary stdio_disk
+    serial_failure serial_options)
+if(WIN32)
+    list(APPEND _PLATFORM_IO_TESTS stdio_device)
+endif()
+foreach(case IN LISTS _PLATFORM_IO_TESTS)
+    if(case MATCHES "^(serial_options|stdio_device)$")
+        set(_PLATFORM_IO_SOURCE tests/platform/${MRTK_PLATFORM}/test_${case}.c)
+    else()
+        set(_PLATFORM_IO_SOURCE tests/platform/test_${case}.c)
+    endif()
+    add_executable(utest_platform_${case} ${_PLATFORM_IO_SOURCE})
+    set_target_properties(utest_platform_${case} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(utest_platform_${case} PRIVATE -std=c11)
+    target_include_directories(utest_platform_${case} PRIVATE
+        src/platform tests/platform tests/platform/${MRTK_PLATFORM})
+    target_link_libraries(utest_platform_${case} PRIVATE mrtk_platform)
+    add_test(NAME utest_platform_${case} COMMAND utest_platform_${case})
+    set_tests_properties(utest_platform_${case} PROPERTIES LABELS "utest;platform" TIMEOUT 10)
+endforeach()
+add_executable(serial_check tests/platform/serial_check.c)
+set_target_properties(serial_check PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(serial_check PRIVATE -std=c11)
+target_include_directories(serial_check PRIVATE src/platform)
+target_link_libraries(serial_check PRIVATE mrtk_platform)
+
 # ── Unit tests ───────────────────────────────────────────────────────────────
 set(_UTEST_DIR ${CMAKE_SOURCE_DIR}/tests/utest)
 set(_UTEST_SOURCES
@@ -608,11 +637,11 @@ if(NOT WIN32)
         add_test(NAME utest_stream_socket_${case} COMMAND utest_stream_socket ${case})
         set_tests_properties(utest_stream_socket_${case} PROPERTIES LABELS "utest;stream" TIMEOUT 15)
     endforeach()
-    foreach(case settings io errors forward)
+    foreach(case settings io errors forward read_flags write_flags readwrite_flags status device_loss)
         add_test(NAME utest_stream_serial_${case} COMMAND utest_stream_serial ${case})
         set_tests_properties(utest_stream_serial_${case} PROPERTIES LABELS "utest;stream" TIMEOUT 15)
     endforeach()
-    foreach(case stdin colon)
+    foreach(case stdin colon stdin_invalid)
         add_test(NAME utest_stream_file_${case} COMMAND utest_stream_file ${case})
         set_tests_properties(utest_stream_file_${case} PROPERTIES LABELS "utest;stream" TIMEOUT 10)
     endforeach()

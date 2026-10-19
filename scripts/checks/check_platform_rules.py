@@ -59,12 +59,6 @@ ALLOWED_COMPILER_MACROS = {"__GNUC__", "__clang__", "__cplusplus"}
 # Project macros that collide with system names belong here, with a reason.
 ALLOWED_PROJECT_MACROS = {}
 EXCEPTIONS = {
-    # Removed when the serial device moves into the platform layer.
-    ("src/stream/mrtk_stream.c", "CRTSCTS"): "serial device",
-    # Removed when the serial device moves into the platform layer.
-    ("src/stream/mrtk_stream.c", "B460800"): "serial device",
-    # Removed when the serial device moves into the platform layer.
-    ("src/stream/mrtk_stream.c", "B921600"): "serial device",
     # Removed by the entropy service.
     ("apps/rtkrcv/rcvrpc.c", "__linux__"): "entropy service",
     # Removed by the process launcher.
@@ -101,8 +95,31 @@ SOCKET_HEADERS = {
     "winsock2.h",
     "ws2tcpip.h",
 }
+SERIAL_PLATFORM = {
+    "termios",
+    "tcgetattr",
+    "tcsetattr",
+    "tcflush",
+    "cfsetispeed",
+    "cfsetospeed",
+    "O_NOCTTY",
+    "CRTSCTS",
+}
+SERIAL_HEADERS = {"termios.h"}
+STDIO_PLATFORM = {"STDIN_FILENO"}
+# One token/include mechanism covers each service; this remains a short forbidden
+# list, not an allowlist of direct operating-system calls.
+PLATFORM_IDENTIFIERS = {
+    **{name: ("socket", "plat_net.h") for name in SOCKET_PLATFORM},
+    **{name: ("serial", "plat_serial.h") for name in SERIAL_PLATFORM},
+    **{name: ("standard input", "plat_stdio.h") for name in STDIO_PLATFORM},
+}
+PLATFORM_HEADERS = {
+    **{name: ("socket", "plat_net.h") for name in SOCKET_HEADERS},
+    **{name: ("serial", "plat_serial.h") for name in SERIAL_HEADERS},
+}
 # Exact tokens and includes; each entry is checked for staleness independently.
-SOCKET_EXCEPTIONS = {
+DIRECT_EXCEPTIONS = {
     ("apps/rtkrcv/rtkrcv.c", "socket"): "moves to console feature files",
     ("apps/rtkrcv/rtkrcv.c", "SO_REUSEADDR"): "moves to console feature files",
     ("apps/rtkrcv/rtkrcv.c", "arpa/inet.h"): "moves to console feature files",
@@ -116,6 +133,12 @@ SOCKET_EXCEPTIONS = {
     ("apps/rtkrcv/vt.c", "netinet/tcp.h"): "moves to console feature files",
     ("apps/rtkrcv/vt.c", "sys/socket.h"): "moves to console feature files",
     ("apps/rtkrcv/rcvrpc.c", "arpa/inet.h"): "moves with the RPC port",
+    ("apps/rtkrcv/vt.c", "termios.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "termios"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "tcgetattr"): "moves to console feature files",
+    ("apps/rtkrcv/vt.c", "tcsetattr"): "moves to console feature files",
+    ("apps/rtkrcv/vt.h", "termios.h"): "moves to console feature files",
+    ("apps/rtkrcv/vt.h", "termios"): "moves to console feature files",
 }
 # Direct socket calls are not enumerated here: the catalog in section 5.4 of
 # the design is the single list, and a new direct call is reviewed against it.
@@ -232,7 +255,7 @@ def check(root, compilers):
 
     violations = []
     matches = set()
-    socket_matches = set()
+    direct_matches = set()
     collisions = set()
     project_definitions = {
         match[1]
@@ -265,19 +288,22 @@ def check(root, compilers):
                         violations.append((file, number + offset, message))
             include = INCLUDE.match(line)
             if include:
-                socket_identifiers = {include[2]} & SOCKET_HEADERS
+                platform_identifiers = {include[2]} & PLATFORM_HEADERS.keys()
             else:
                 masked = LITERAL.sub(lambda match: " " * len(match[0]), line)
-                socket_identifiers = set(IDENTIFIER.findall(masked)) & SOCKET_PLATFORM
-            for identifier in sorted(socket_identifiers):
-                if (file, identifier) in SOCKET_EXCEPTIONS:
-                    socket_matches.add((file, identifier))
+                platform_identifiers = set(IDENTIFIER.findall(masked)) & PLATFORM_IDENTIFIERS.keys()
+            for identifier in sorted(platform_identifiers):
+                service, header = (PLATFORM_HEADERS if include else PLATFORM_IDENTIFIERS)[
+                    identifier
+                ]
+                if (file, identifier) in DIRECT_EXCEPTIONS:
+                    direct_matches.add((file, identifier))
                 elif include:
                     violations.append(
                         (
                             file,
                             number,
-                            f"shared code includes socket header {identifier}; use plat_net.h",
+                            f"shared code includes {service} header {identifier}; use {header}",
                         )
                     )
                 else:
@@ -288,7 +314,7 @@ def check(root, compilers):
                                 (
                                     file,
                                     number + offset,
-                                    f"shared code uses platform socket identifier {identifier}",
+                                    f"shared code uses platform {service} identifier {identifier}; use {header}",
                                 )
                             )
             if file.startswith("include/"):
@@ -311,8 +337,8 @@ def check(root, compilers):
                         )
     for file, macro in sorted(EXCEPTIONS.keys() - matches):
         violations.append((file, 1, f"stale conditional exception for {macro}"))
-    for file, identifier in sorted(SOCKET_EXCEPTIONS.keys() - socket_matches):
-        violations.append((file, 1, f"stale socket exception for {identifier}"))
+    for file, identifier in sorted(DIRECT_EXCEPTIONS.keys() - direct_matches):
+        violations.append((file, 1, f"stale platform exception for {identifier}"))
     for macro in sorted(collisions & ALLOWED_PROJECT_MACROS.keys()):
         print(
             f"allowed project/system macro collision: {macro}: {ALLOWED_PROJECT_MACROS[macro]}",
