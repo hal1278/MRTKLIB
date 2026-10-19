@@ -701,7 +701,7 @@ cost.
   (sockets are closed without `shutdown()`).
 - Closing a serial port may drop the last bytes written just before it with
   some USB serial converters: with an FTDI FT232R, the bytes still in the
-  converter (128 of 4096 at 9600 bit/s) did not arrive after the write had
+  converter (about 130 of 4096 at 9600 bit/s) did not arrive after the write had
   completed. RTKLIB's Windows close has the same order (writes complete, then
   the handle is closed). Whether other converters behave alike is not yet
   measured.
@@ -858,8 +858,10 @@ other findings go to future work.
 | A | Socket creation with Winsock initialization (including simultaneous first opens), close, last error, zero timeouts and reuse doing nothing: confirmed by native platform tests |
 | A | Successful non-blocking connect and immediately failing connect: confirmed by native platform tests |
 | A | Failed non-blocking connections are reported through the exception set: confirmed by the native platform test (refusal reported after 2.0 to 2.1 s) |
-| A | Serial read/write without blocking, drain timing and reopening after close: to confirm with `serial_check` and a receiver |
-| A | EOF on a pipe as standard input when the parent exits: to confirm with native platform tests |
+| A | Serial read/write without blocking, settings and reopening after close: confirmed with a receiver on its UART behind an FTDI converter (NMEA at the set rate, garbage at others, a command answered) and on its USB virtual serial port |
+| A | Drain at close: confirmed with two connected FTDI converters at 9600 bit/s (the drain runs until empty or 10 s; the converter drops about 130 bytes still in it at close, section 8) |
+| A | EOF on a pipe as standard input when the parent exits: confirmed by native platform tests |
+| A | LF-only lines on a console after binary mode: to confirm in a console window |
 | B | Ctrl+C: to confirm with the shutdown request service |
 | B | Terminal detection for a console, `NUL`, a pipe and mintty |
 | B | winpthreads behaviour under the server (condition waits, static initializers) |
