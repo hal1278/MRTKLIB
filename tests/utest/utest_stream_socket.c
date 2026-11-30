@@ -81,7 +81,7 @@ static void server(void) {
 
 static void reuse(void) {
     stream_t stream;
-    char path[64], message[MAXSTRMSG];
+    char path[64];
     int port, peer;
     strinit(&stream);
     port = open_server(&stream, STR_TCPSVR);
@@ -95,12 +95,9 @@ static void reuse(void) {
     strclose(&stream);
     peer_eof(peer);
     close(peer);
-    /* known defect, to be fixed: SVR_REUSEADDR is defined only for the mrtk
-     * target, not for mrtklib, so SO_REUSEADDR is not set; the active close
-     * leaves TIME_WAIT and an immediate reopen of the port fails. */
-    CHECK(!stropen(&stream, STR_TCPSVR, STR_MODE_RW, path));
-    CHECK(strstat(&stream, message) == -1);
-    matches(message, "^bind error \\([0-9]+\\) : [0-9]+$");
+    /* server sockets set SO_REUSEADDR (h-shiono/MRTKLIB#367): the active close
+     * leaves TIME_WAIT, and an immediate reopen of the port still succeeds. */
+    CHECK(stropen(&stream, STR_TCPSVR, STR_MODE_RW, path));
     strclose(&stream);
 }
 
@@ -358,7 +355,7 @@ static void options(void) {
     port = open_server(&server, STR_TCPSVR);
     fd = stream_socket(port, 0);
     socket_options(fd, tcp_ref, 1);
-    CHECK(int_option(fd, SOL_SOCKET, SO_REUSEADDR) == 0);
+    CHECK(int_option(fd, SOL_SOCKET, SO_REUSEADDR) != 0);
     peer = connect_peer(port);
     CHECK(getsockname(peer, (struct sockaddr*)&addr, &len) == 0);
     peer_port = ntohs(addr.sin_port);
@@ -383,7 +380,7 @@ static void options(void) {
     udp_port = open_server(&udp_server, STR_UDPSVR);
     fd = stream_socket(udp_port, 0);
     socket_options(fd, udp_ref, 0);
-    CHECK(int_option(fd, SOL_SOCKET, SO_REUSEADDR) == 0);
+    CHECK(int_option(fd, SOL_SOCKET, SO_REUSEADDR) != 0);
     snprintf(path, sizeof(path), "255.255.255.255:%d", udp_port);
     if (stropen(&broadcast, STR_UDPCLI, STR_MODE_W, path)) {
         /* The client socket is not bound until it sends, and sending to the

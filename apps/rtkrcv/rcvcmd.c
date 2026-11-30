@@ -129,7 +129,7 @@ struct rcvcmd {
 #define OSTOPT "0:off,1:serial,2:file,3:tcpsvr,4:tcpcli,5:ntripsvr,9:ntripcas,10:udpsvr,11:udpcli"
 #define FMTOPT                                                                                                     \
     "0:rtcm2,1:rtcm3,2:oem4,3:oem3,4:ubx,5:ss2,6:hemis,7:skytraq,8:javad,9:nvs,10:binex,11:rt17,12:sbf,14:sp3,20:" \
-    "stat,21:l6e,22:clas"
+    "stat,21:l6e,22:clas,23:dgs"
 #define NMEOPT "0:off,1:latlon,2:single"
 #define SOLOPT "0:llh,1:xyz,2:enu,3:nmea,4:stat"
 #define MSGOPT "0:all,1:rover,2:base,3:corr"
@@ -540,6 +540,7 @@ void rcvcmd_initialize(rcvcmd_t* cmd, char* file, const char* password, const ch
         fprintf(stderr, "no options file: %s. defaults used\n", file);
     }
     getsysopts(&cmd->settings.prcopt, cmd->settings.solopt, &cmd->settings.filopt);
+    set_bdsopt(&cmd->settings.prcopt, 1);
 
     if (strlen(cmd->svr->nav.biapath) == 0 && strlen(cmd->settings.filopt.bia) > 0) {
         strcpy(cmd->svr->nav.biapath, cmd->settings.filopt.bia);
@@ -927,28 +928,6 @@ static rcvcmd_start_error_t start_server(rcvcmd_t* cmd, const rcvcmd_io_t* io, i
         }
     }
 
-    /* #184: apply PPP signal selection in the real-time path, mirroring the
-     * post-processing path (rnx2rtkp.c). apply_pppsig() reshapes the obsdef
-     * tables (GPS/QZS/GAL/BDS) that every receiver decoder consults via
-     * code2freq_idx(); without it a non-GPS 2nd band that differs from the
-     * default slot (e.g. GAL E5b, BDS B2I) is never mapped, so the madocalib
-     * PPP engine can only form the iono-free pair for GPS. As in post, IGS
-     * precise-product PPP skips it (#135) so the receiver's actual 2nd band
-     * survives. (GLONASS is unaffected: apply_pppsig() does not touch it and
-     * its default G1/G2 obsdef already maps correctly.)
-     *
-     * #186: reset to the pristine defaults first so a restart (the rtkrcv shell
-     * can `load` a new config and `restart` in the same process) that changes
-     * the correction or signal selection — including switching to correction=igs,
-     * which skips apply_pppsig — cannot inherit a previously trimmed obsdef.
-     * sigcfg-configured obsdef (pos1-signals) is left untouched. */
-    if (!settings->prcopt.sigcfg_set) {
-        reset_obsdef();
-        if (settings->prcopt.correction != CORR_IGS) {
-            apply_pppsig(settings->prcopt.pppsig);
-        }
-    }
-
     /* read start commads from command files */
     for (i = 0; i < 3; i++) {
         if (!*settings->rcvcmds[i]) {
@@ -998,6 +977,14 @@ static rcvcmd_start_error_t start_server(rcvcmd_t* cmd, const rcvcmd_io_t* io, i
     pos[1] = settings->nmeapos[1] * D2R;
     pos[2] = settings->nmeapos[2];
     pos2ecef(pos, npos);
+
+    /* observation slot tables, as in mrtk post: the signals list or pppsig
+     * (#184; not for igs, #135), rebuilt from the defaults on every start
+     * (#186), and for qzs-clas the claslib slot layout the CLAS engines
+     * address (#535). Before the antenna / DCB files and the decoders. The nf
+     * and frequency pair it derives stay in this run's copy of the settings;
+     * the configured ones (save, restart) are not changed. */
+    mrtk_apply_obsdef(&settings->prcopt, MRTK_OBSDEF_PPPSIG | MRTK_OBSDEF_CLAS);
 
     /* read antenna file */
     readant(cmd, io, &settings->prcopt, &svr->nav);

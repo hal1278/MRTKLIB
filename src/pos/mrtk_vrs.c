@@ -72,13 +72,6 @@
 #define TTOL_MOVEB (1.0 + 2 * DTTOL)
 /* time sync tolerance for moving-baseline (s) */
 
-/* frequency pair selection constants */
-#define POSL1 1      /* L1 single freq positioning */
-#define POSL1L2 2    /* L1+L2 dual freq positioning */
-#define POSL1L5 3    /* L1+L5 dual freq positioning */
-#define POSL1L2L5 4  /* L1+L2+L5 triple freq positioning */
-#define POSL1L5_L2 5 /* L1+L5(or L2) dual freq positioning */
-
 /* carrier wavelength constants */
 #define LAM_CARR_L1 (CLIGHT / FREQ1)
 #define LAM_CARR_L2 (CLIGHT / FREQ2)
@@ -287,27 +280,6 @@ static int selsat(const obsd_t* obs, double* azel, int nu, int* nr, const prcopt
         }
     }
     return k;
-}
-static int selfreqpair(const int sat, const prcopt_t* opt, const obsd_t* obs) {
-    int optf = opt->posopt[10];
-    if (NFREQ == 1 || optf == POSL1) {
-        return 0;
-    }
-    if (NFREQ >= 3) {
-        if ((satsys(sat, NULL)) & (SYS_GAL)) {
-            return 2; /* GAL */
-        }
-        if (optf == POSL1L2L5) {
-            return 1 + 2;
-        }
-        if (optf == POSL1L5) {
-            return 2;
-        }
-        if (optf == POSL1L5_L2 && obs->L[2] != 0.0 && obs->P[2] != 0.0) {
-            return 2;
-        }
-    }
-    return 1;
 }
 /* temporal update of position/velocity/acceleration -------------------------*/
 static void udpos(rtk_t* rtk, const obsd_t* obs, double tt) {
@@ -569,7 +541,10 @@ static void udion(rtk_t* rtk, double tt, double bl, const obsd_t* obs, int ns) {
                 break;
             }
         }
-        m = selfreqpair(i, &rtk->opt, obs + k);
+        if (ns == k) {
+            continue; /* not observed this epoch: obs + k is not this satellite */
+        }
+        m = clas_osr_selfreqpair(i, &rtk->opt, obs + k);
         for (f = 0; f < rtk->opt.nf; f++) {
             if (f > 0 && !(f & m)) {
                 continue;
@@ -862,11 +837,12 @@ static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, c
         lam_arr[i] = sat_lambda(obs->sat, i, nav);
     }
 
-    qj = selfreqpair(obs->sat, opt, obs);
+    qj = clas_osr_selfreqpair(obs->sat, opt, obs);
 
-    /* fallback: if preferred secondary freq has no data, try index 1
-     * (e.g. Galileo E5b selected but only E5a available from cssr2rtcm3) */
-    if (qj > 1 && obs->L[qj] == 0.0 && obs->P[qj] == 0.0 && (obs->L[1] != 0.0 || obs->P[1] != 0.0)) {
+    /* Galileo: the selection above only looks at slot 2 (E5a in the claslib
+     * layout, which mrtk post applies). mrtk run keeps the layout of the
+     * signal list, with E5a in slot 1 */
+    if (qj == 0 && satsys(obs->sat, NULL) == SYS_GAL && (obs->L[1] != 0.0 || obs->P[1] != 0.0)) {
         qj = 1;
     }
 
@@ -875,8 +851,8 @@ static void zdres_sat(int base, double r, const obsd_t* obs, const nav_t* nav, c
             continue;
         }
 
-        /* check snr mask */
-        if (testsnr(base, i, azel[1], obs->SNR[i] * 0.25, &opt->snrmask)) {
+        /* check snr mask (SNR in SNR_UNIT, not claslib's 0.25 dBHz, #479) */
+        if (testsnr(base, i, azel[1], obs->SNR[i] * SNR_UNIT, &opt->snrmask)) {
             continue;
         }
         if (i > 0 && !(i & qj)) {
@@ -1674,7 +1650,7 @@ static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
     int i, j, ny, nb, info, nx = rtk->nx, na = rtk->na;
     double *D, *DP, *y, *Qy, *b, *db, *Qb, *Qab, *QQ, s[2];
     double *Ds, *Pac, *Pcc, *D_P;
-    int nc;
+    int nc, nq;
 
     trace(NULL, 3, "resamb_LAMBDA : nx=%d\n", nx);
 
@@ -1744,8 +1720,11 @@ static int resamb_LAMBDA(rtk_t* rtk, double* bias, double* xa) {
             rtk->sol.ratio = 999.9f;
         }
 
-        /* validation by popular ratio-test */
-        if (s[0] <= 0.0 || s[1] / s[0] >= qfrtk[opt->alphaar][nb - 1]) {
+        /* validation by popular ratio-test. The table ends at 60 ambiguities
+         * and the threshold falls with their number: beyond it the last
+         * entry is on the strict side */
+        nq = (int)(sizeof(qfrtk[0]) / sizeof(qfrtk[0][0]));
+        if (s[0] <= 0.0 || s[1] / s[0] >= qfrtk[opt->alphaar][(nb < nq ? nb : nq) - 1]) {
             /* transform float to fixed solution (xa=xa-Qab*Qb\(b0-b)) */
             for (i = 0; i < na; i++) {
                 rtk->xa[i] = rtk->x[i];
@@ -1899,6 +1878,9 @@ static void check_vrs_facility(nav_t* nav, const obsd_t* obs, int nu, int* nr, i
     int ch, idx;
 
     for (ch = 0; ch < (l6mrg ? SSR_CH_NUM : 1); ch++) {
+        if (nr[ch] <= 0) {
+            continue; /* no observation of this channel this epoch */
+        }
         idx = (ch == 0) ? nu : nu + nr[0];
         if (savefacility[ch] != obs[idx].facility) {
             if (savefacility[ch] != -1) {
@@ -2038,7 +2020,7 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
  *===========================================================================*/
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
-    double *K, *v_, *Q_, *F_, *H_, *I, *F, *Q, *vd;
+    double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q, *vd;
     int i, j, k, info = 0, *iv, nn[3 * 2];
 
     Q = mat(m, m);
@@ -2090,8 +2072,18 @@ static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* 
     if (!(info = matinv(Q_, k))) {
         matmul("NN", n, k, k, 1.0, F_, Q_, 0.0, K); /* K=P*H*Q^-1 */
         matmul("NN", n, 1, k, 1.0, K, v_, 1.0, xp); /* xp=x+K*v */
-        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I);
-        matmul("NN", n, n, n, 1.0, I, P, 0.0, Pp); /* Pp=(I-K*H')*P */
+        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I); /* A=I-K*H' */
+        AP = mat(n, n);
+        matmul("NN", n, n, n, 1.0, I, P, 0.0, AP);
+        matmul("NT", n, n, n, 1.0, AP, I, 0.0, Pp);
+        free(AP);
+        for (i = 0; i < k; i++) { /* Q_ <- R of the accepted rows, F_ <- K*R */
+            for (j = 0; j < k; j++) {
+                Q_[i + j * k] = R[iv[i] + iv[j] * m];
+            }
+        }
+        matmul("NN", n, k, k, 1.0, K, Q_, 0.0, F_);
+        matmul("NT", n, n, k, 1.0, F_, K, 1.0, Pp); /* Pp=A*P*A'+K*R*K' */
         if (flg == 0 && (rtk->opt.ionoopt == IONOOPT_EST_ADPT || rtk->opt.prnadpt)) {
             matmul("NN", n, 1, k, 1.0, K, v_, 0.0, vd);  /* vd=K*v */
             matmul("NT", n, n, 1, 1.0, vd, vd, 0.0, Qp); /* Q=vd(vd)' */
@@ -2139,17 +2131,22 @@ static int filter2(rtk_t* rtk, double* x, double* P, double* Q, const double* H,
         }
     }
     info = filter2_(rtk, x_, P_, H_, v, R, k, m, xp_, Pp_, Qp_, vflg, flg);
-    for (i = 0; i < k; i++) {
-        x[ix[i]] = xp_[i];
-        for (j = 0; j < k; j++) {
-            P[ix[i] + ix[j] * n] = Pp_[i + j * k];
-        }
-        if (flg == 0 && (rtk->opt.ionoopt == IONOOPT_EST_ADPT || rtk->opt.prnadpt)) {
+
+    /* Do not write back an incomplete update. */
+    if (!info) {
+        for (i = 0; i < k; i++) {
+            x[ix[i]] = xp_[i];
             for (j = 0; j < k; j++) {
-                Q[ix[i] + ix[j] * n] = Qp_[i + j * k];
+                P[ix[i] + ix[j] * n] = Pp_[i + j * k];
+            }
+            if (flg == 0 && (rtk->opt.ionoopt == IONOOPT_EST_ADPT || rtk->opt.prnadpt)) {
+                for (j = 0; j < k; j++) {
+                    Q[ix[i] + ix[j] * n] = Qp_[i + j * k];
+                }
             }
         }
     }
+
     free(ix);
     free(x_);
     free(xp_);
@@ -2167,7 +2164,7 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
     double *rs, *dts, *var, *y, *e, *azel, *v, *H, *R, *xp, *Pp, *Qp, *xa, *bias, dt[SSR_CH_NUM];
     int i, j, k = 0, f, l, n, ns[SSR_CH_NUM] = {0}, ny, nv = 0, sat[SSR_CH_NUM][MAXSAT], iu[SSR_CH_NUM][MAXSAT],
               ir[SSR_CH_NUM][MAXSAT], sati;
-    int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 2];
+    int info, vflg[MAXOBS * NFREQ * 2 + 1], svh[MAXOBS * 3]; /* rover + two VRS bases */
     int stat = rtk->opt.mode <= PMODE_DGPS ? SOLQ_DGPS : SOLQ_FLOAT;
     int nf = opt->ionoopt == IONOOPT_IFLC ? 1 : opt->nf;
     int ch, ofst;
@@ -2388,6 +2385,7 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
         if ((nb = resamb_LAMBDA(rtk, bias, xa)) <= 1 && rtk->opt.posopt[6]) {
             int exsat = 0;
             double ratio = 0.0;
+            uint8_t vsat0[NFREQ];
             elsort(rtk, obs, isat, el, nu);
             for (l = 0; l < rtk->opt.armaxdelsat; l++) {
                 for (i = 0; i < nu; i++) {
@@ -2404,6 +2402,7 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
                         continue;
                     }
                     for (f = 0; f < nf; f++) {
+                        vsat0[f] = rtk->ssat[sati - 1].vsat[f];
                         rtk->ssat[sati - 1].vsat[f] = 0;
                     }
                     pdop = calpdop(rtk, H, azel, vflg, obs, rtk->opt.elmaskar, nu, nv);
@@ -2413,8 +2412,10 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
                               sati, el[i] * R2D, rtk->sol.ratio);
                         break;
                     } else {
+                        /* restore the pre-trial state: a frequency invalid
+                         * before the trial stays invalid (#413) */
                         for (f = 0; f < nf; f++) {
-                            rtk->ssat[sati - 1].vsat[f] = 1;
+                            rtk->ssat[sati - 1].vsat[f] = vsat0[f];
                         }
                         if (ratio < rtk->sol.ratio) {
                             exsat = sati;
@@ -2424,10 +2425,14 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
                 }
                 if (nb > 1) {
                     break;
-                } else {
-                    for (f = 0; f < nf; f++) {
-                        rtk->ssat[exsat - 1].vsat[f] = 0;
-                    }
+                }
+                /* no trial gave a ratio: nothing to exclude, and further
+                 * iterations would repeat the same trials (#412) */
+                if (exsat == 0) {
+                    break;
+                }
+                for (f = 0; f < nf; f++) {
+                    rtk->ssat[exsat - 1].vsat[f] = 0;
                 }
             }
         }
@@ -2492,6 +2497,12 @@ extern int relposvrs(rtk_t* rtk, const obsd_t* obs, int nu, int* nr, nav_t* nav)
         rtk->nfix = 0;
     }
     for (i = 0; i < n; i++) {
+        /* ssat_t keeps the phase history of the rover and one base only; the
+         * second VRS channel (receiver 3, l6mrg) would index past pt[2]/ph[2]
+         * into the SPP TDCP history (#622). Upstream rtkvrs.c has the same loop. */
+        if (obs[i].rcv < 1 || obs[i].rcv > 2) {
+            continue;
+        }
         for (j = 0; j < nf; j++) {
             if (obs[i].L[j] == 0.0) {
                 continue;

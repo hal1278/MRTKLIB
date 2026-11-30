@@ -823,7 +823,7 @@ static int readrnxh(FILE* fp, int* ver, char* type, int* sys, int* tsys, char to
     return 0;
 }
 /* decode observation epoch --------------------------------------------------*/
-static int decode_obsepoch(FILE* fp, char* buff, int ver, gtime_t* time, int* flag, int* sats) {
+static int decode_obsepoch(FILE* fp, char* buff, int ver, gtime_t* time, int* flag, int* sats, int* facility) {
     int i, j, n;
     char satid[8] = "";
 
@@ -864,6 +864,10 @@ static int decode_obsepoch(FILE* fp, char* buff, int ver, gtime_t* time, int* fl
 
         *flag = (int)str2num(buff, 31, 1);
 
+        /* CLAS L6 facility id of a VRS observation file written by ssr2obs
+         * (columns 36-37, blank elsewhere), as upstream claslib reads it */
+        *facility = (int)str2num(buff, 35, 2);
+
         if (3 <= *flag && *flag <= 5) {
             return n;
         }
@@ -885,7 +889,7 @@ static uint16_t snr_val(int sat, double snr) {
     return (uint16_t)(snr / SNR_UNIT + 0.5);
 }
 /* decode observation data ---------------------------------------------------*/
-static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* index, obsd_t* obs) {
+static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* index, obsd_t* obs, int facility) {
     sigind_t* ind;
     double val[MAXOBSTYPE] = {0};
     uint8_t lli[MAXOBSTYPE] = {0};
@@ -894,6 +898,7 @@ static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* ind
 
     trace(NULL, 4, "decode_obsdata: ver=%.2f\n", ver / 100.0);
 
+    obs->facility = facility;
     if (ver > 299) { /* ver.3 */
         sprintf(satid, "%.3s", buff);
         obs->sat = (uint8_t)satid2no(satid);
@@ -1004,7 +1009,15 @@ static int decode_obsdata(FILE* fp, char* buff, int ver, int mask, sigind_t* ind
     }
     /* save observation data */
     for (i = 0; i < ind->n; i++) {
-        if (p[i] < 0 || val[i] == 0.0) {
+        if (p[i] < 0) {
+            continue;
+        }
+        if (val[i] == 0.0) {
+            /* a blank phase may still carry the slip (#504): keep LLI_SLIP so
+             * the callers' slip cache moves it to the next valid phase */
+            if (ind->type[i] == 1) {
+                obs->LLI[p[i]] |= lli[i] & LLI_SLIP;
+            }
             continue;
         }
         switch (ind->type[i]) {
@@ -1040,6 +1053,10 @@ static void saveslips(uint8_t slips[][NFREQ + NEXOBS], obsd_t* data) {
 static void restslips(uint8_t slips[][NFREQ + NEXOBS], obsd_t* data) {
     int i;
     for (i = 0; i < NFREQ + NEXOBS; i++) {
+        if (data->L[i] == 0.0) { /* slip stays pending until a valid phase */
+            data->LLI[i] = 0;
+            continue;
+        }
         if (slips[data->sat - 1][i] & 1) {
             data->LLI[i] |= LLI_SLIP;
         }
@@ -1211,7 +1228,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
     gtime_t time = {0};
     sigind_t index[NUMSYS] = {{0}};
     char buff[MAXRNXLEN];
-    int i = 0, n = 0, nsat = 0, nsys = NUMSYS, sats[MAXOBS] = {0}, mask;
+    int i = 0, n = 0, nsat = 0, nsys = NUMSYS, sats[MAXOBS] = {0}, mask, facility = 0;
 
     /* set system mask */
     mask = set_sysmask(opt);
@@ -1246,7 +1263,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
     while (fgets(buff, MAXRNXLEN, fp)) {
         /* decode observation epoch */
         if (i == 0) {
-            if ((nsat = decode_obsepoch(fp, buff, ver, &time, flag, sats)) <= 0) {
+            if ((nsat = decode_obsepoch(fp, buff, ver, &time, flag, sats, &facility)) <= 0) {
                 continue;
             }
         } else if ((*flag <= 2 || *flag == 6) && n < MAXOBS) {
@@ -1254,7 +1271,7 @@ static int readrnxobsb(FILE* fp, const char* opt, int ver, int* tsys, char tobs[
             data[n].sat = (uint8_t)sats[i - 1];
 
             /* decode RINEX observation data */
-            if (decode_obsdata(fp, buff, ver, mask, index, data + n)) {
+            if (decode_obsdata(fp, buff, ver, mask, index, data + n, facility)) {
                 n++;
             }
         } else if (*flag == 3 || *flag == 4) { /* new site or header info follows */
@@ -1610,7 +1627,7 @@ static int decode_eph(int ver, int sat, gtime_t toc, const double* data, eph_t* 
     return 1;
 }
 /* decode GLONASS ephemeris --------------------------------------------------*/
-static int decode_geph(int ver, int sat, gtime_t toc, double* data, geph_t* geph) {
+static int decode_geph(int ver, int sat, gtime_t toc, const double* data, int n, geph_t* geph) {
     geph_t geph0 = {0};
     gtime_t tof;
     double tow, tod;
@@ -1659,7 +1676,7 @@ static int decode_geph(int ver, int sat, gtime_t toc, double* data, geph_t* geph
     geph->frq = (int)data[10];
     geph->age = (int)data[14];
 
-    if (ver >= 305) {                      /* RINEX 3.05 */
+    if (n >= 19) {                         /* RINEX 3.05 BROADCAST ORBIT-4 */
         geph->flags = (int)data[15];       /* status flags */
         /*geph->dtaun=data[16];*/          /* delta_TAU_n (s) (L1/L2 GD difference) */
         geph->sva = (int)data[17];         /* F_T (user range accuracy index) */
@@ -1711,6 +1728,22 @@ static int decode_seph(int ver, int sat, gtime_t toc, double* data, seph_t* seph
     seph->sva = uraindex(data[10]);
 
     return 1;
+}
+/* test whether a GLONASS BROADCAST ORBIT-4 line follows ----------------------
+ * RINEX 3.05 / 4.xx make the 4th orbit line mandatory, but files labelled 3.05
+ * with the 3.04 3-line layout exist (IGS BRDC 2022-060, #482). A continuation
+ * line starts with a blank; a new record starts with a satellite ID (or '>' in
+ * RINEX 4). Peeks one character, which ungetc() always permits, so it also
+ * works on stdin.
+ *----------------------------------------------------------------------------*/
+static int glo_orbit4_follows(FILE* fp) {
+    int c = getc(fp);
+
+    if (c == EOF) {
+        return 0;
+    }
+    ungetc(c, fp);
+    return c == ' ';
 }
 /* read RINEX navigation data body -------------------------------------------*/
 static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, eph_t* eph, geph_t* geph, seph_t* seph,
@@ -1968,7 +2001,7 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                     sat = satno(SYS_SBS, prn + 100);
                 } else if (sys == SYS_GLO) {
                     sat = satno(SYS_GLO, prn);
-                } else if (93 <= prn && prn <= 97) { /* extension */
+                } else if (93 <= prn && prn <= 99) { /* extension: J193..J199 */
                     sat = satno(SYS_QZS, prn + 100);
                 } else {
                     sat = satno(SYS_GPS, prn);
@@ -1989,12 +2022,12 @@ static int readrnxnavb(FILE* fp, const char* opt, int ver, int sys, int* type, e
                 data[i++] = str2num(p, 0, 19);
             }
             /* decode ephemeris */
-            if (sys == SYS_GLO && i >= ((ver >= 305) ? 19 : 15)) {
+            if (sys == SYS_GLO && i >= 15 && (i >= 19 || ver < 305 || !glo_orbit4_follows(fp))) {
                 if (!(mask & sys)) {
                     return 0;
                 }
                 *type = 1;
-                return decode_geph(ver, sat, toc, data, geph);
+                return decode_geph(ver, sat, toc, data, i, geph);
             } else if (sys == SYS_SBS && i >= 15) {
                 if (!(mask & sys)) {
                     return 0;

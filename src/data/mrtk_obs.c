@@ -92,7 +92,7 @@ static char* obscodes[] = {
     "",   "1C", "1P", "1W", "1Y", "1M", "1N", "1S", "1L", "1E", /*  0- 9 */
     "1A", "1B", "1X", "1Z", "2C", "2D", "2S", "2L", "2X", "2P", /* 10-19 */
     "2W", "2Y", "2M", "2N", "5I", "5Q", "5X", "7I", "7Q", "7X", /* 20-29 */
-    "6A", "6B", "6C", "6X", "6Z", "6S", "6L", "8L", "8Q", "8X", /* 30-39 */
+    "6A", "6B", "6C", "6X", "6Z", "6S", "6L", "8I", "8Q", "8X", /* 30-39 */
     "2I", "2Q", "6I", "6Q", "3I", "3Q", "3X", "1I", "1Q", "5A", /* 40-49 */
     "5B", "5C", "9A", "9B", "9C", "9X", "1D", "5D", "5P", "5Z", /* 50-59 */
     "6E", "7D", "7P", "7Z", "8D", "8P", "4A", "4B", "4X", "6D", /* 60-69 */
@@ -125,15 +125,18 @@ static int cmpobs(const void* p1, const void* p2) {
  * args   : int    base      I   rover or base-station (0:rover,1:base station)
  *          int    idx       I   frequency index (0:L1,1:L2,2:L3,...)
  *          double el        I   elevation angle (rad)
- *          double snr       I   C/N0 (dBHz)
+ *          double snr       I   C/N0 (dBHz, 0:unknown)
  *          snrmask_t *mask  I   SNR mask
  * return : status (1:masked,0:unmasked)
+ * notes  : an unknown C/N0 is not masked (#477)
  *-----------------------------------------------------------------------------*/
 extern int testsnr(int base, int idx, double el, double snr, const snrmask_t* mask) {
     double minsnr, a;
     int i;
 
-    if (!mask->ena[base] || idx < 0 || idx >= NFREQ) {
+    /* SNR=0 means no C/N0 in the input (e.g. RINEX without S, RTCM MSM1-3),
+       not 0 dBHz: masking it would reject every satellite */
+    if (!mask->ena[base] || idx < 0 || idx >= NFREQ || snr <= 0.0) {
         return 0;
     }
 
@@ -905,6 +908,12 @@ static int qzs_l1_claslib = 0;
  *----------------------------------------------------------------------------*/
 extern void mrtk_use_claslib_qzs_l1_priority(int on) { qzs_l1_claslib = on; }
 
+/* mrtk_claslib_qzs_l1_priority: claslib QZSS L1 code order --------------------
+ * return : code list in priority order (C>S>L>X>Z), 0-terminated or
+ *          MRTK_MAX_SIG_PRIORITY long; independent of the toggle above
+ *----------------------------------------------------------------------------*/
+extern const uint8_t* mrtk_claslib_qzs_l1_priority(void) { return QZS_L1_PRIORITY_CLASLIB; }
+
 /* mrtk_get_signal_priority: get priority-ordered code list -------------------
  * look up the priority-ordered observation code list for a (system, band) pair
  * args   : int         sys   I  satellite system (SYS_???)
@@ -1249,4 +1258,69 @@ extern int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg,
         return -1; /* a different code is preferred for this band */
     }
     return -1; /* band not configured for this (configured) system */
+}
+
+/* signal plan system index: 0-6 as sys2sigcfg_idx(), BDS-2 last --------------*/
+static int sigplan_sys_idx(int sys) {
+    switch (sys) {
+        case SYS_GPS:
+            return 0;
+        case SYS_GLO:
+            return 1;
+        case SYS_GAL:
+            return 2;
+        case SYS_QZS:
+            return 3;
+        case SYS_SBS:
+            return 4;
+        case SYS_CMP:
+            return 5;
+        case SYS_IRN:
+            return 6;
+        case SYS_BD2:
+            return 7;
+        default:
+            return -1;
+    }
+}
+/* mrtk_sigplan_from_obsdef: signal plan from the obsdef tables in force ------*/
+extern void mrtk_sigplan_from_obsdef(mrtk_sigplan_t* plan) {
+    static const int sys_list[MRTK_SIGPLAN_NSYS] = {SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS,
+                                                    SYS_SBS, SYS_CMP, SYS_IRN, SYS_BD2};
+    int i, f;
+
+    for (i = 0; i < MRTK_SIGPLAN_NSYS; i++) {
+        for (f = 0; f < NFREQ; f++) {
+            plan->freq_num[i][f] = (uint8_t)freq_idx2freq_num(sys_list[i], f);
+        }
+    }
+}
+/* mrtk_sigplan_freq_num: frequency number of an engine slot ------------------*/
+extern int mrtk_sigplan_freq_num(const mrtk_sigplan_t* plan, int sat, int f) {
+    int i = sigplan_sys_idx(satsys_bd2(sat, NULL));
+
+    if (i < 0 || f < 0 || f >= NFREQ) {
+        return 0;
+    }
+    return plan->freq_num[i][f];
+}
+/* mrtk_sigplan_resolve: observation entry of an engine slot ------------------
+ * obsd_t still stores slot f at index f: the decoders place each code at its
+ * obsdef slot, and the plan is that same layout. The plan is not consulted
+ * yet. Testing its band here would not be a no-op for the satellites in
+ * bds2_sats: the plan (like sat2freq()) uses the BDS-2 table for them, as the
+ * RINEX reader does, but the RTCM3 MSM and receiver decoders place them by the
+ * SYS_CMP table. #608 replaces this with a lookup by signal identity.
+ *----------------------------------------------------------------------------*/
+extern int mrtk_sigplan_resolve(const mrtk_sigplan_t* plan, const obsd_t* obs, int f) {
+    (void)plan;
+    (void)obs;
+    return (f >= 0 && f < NFREQ) ? f : -1;
+}
+/* mrtk_obs_entry_freq_num: frequency number of an entry from its code --------*/
+extern int mrtk_obs_entry_freq_num(const obsd_t* obs, int e) {
+    if (e < 0 || e >= NFREQ + NEXOBS) {
+        return 0;
+    }
+    return code2freq_num(obs->code[e]);
 }

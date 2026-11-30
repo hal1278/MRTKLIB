@@ -25,8 +25,12 @@
 
 #include <math.h>
 
+#include "mrtklib/mrtk_astro.h"
+#include "mrtklib/mrtk_const.h"
 #include "mrtklib/mrtk_mat.h"
 #include "mrtklib/mrtk_nav.h"
+#include "mrtklib/mrtk_obs.h"
+#include "mrtklib/mrtk_time.h"
 #include "mrtklib/mrtk_trace.h"
 
 /*============================================================================
@@ -91,7 +95,10 @@
 #define MAXECORSSR 10.0            /* max orbit correction of ssr (m) */
 #define MAXCCORSSR (1E-6 * CLIGHT) /* max clock correction of ssr (m) */
 #define MAXAGESSR 60.0             /* max age of ssr orbit and clock (s) */
+#define MAXAGESSR_UDI 120.0        /* cap of the udi-extended ssr orbit age (s) */
 #define MAXAGESSR_HRCLK 10.0       /* max age of ssr high-rate clock (s) */
+#define MAXAGESSR_B2BCLK 30.0      /* max age of PPP-B2b clock correction (s) */
+#define MAXAGESSR_PVS 100.0        /* max age of SouthPAN PVS correction from reception (s) */
 #define STD_BRDCCLK 30.0           /* error of broadcast clock (m) */
 
 /*============================================================================
@@ -256,7 +263,7 @@ extern double eph2clk(gtime_t time, const eph_t* eph) {
  *          (tgd or bgd)
  *-----------------------------------------------------------------------------*/
 extern void eph2pos(gtime_t time, const eph_t* eph, double* rs, double* dts, double* var) {
-    double tk, M, E, Ek, sinE, cosE, u, r, i, O, sin2u, cos2u, x, y, sinO, cosO, cosi, mu, omge;
+    double tk, M, E, Ek, sinE, cosE, u, r, i, O, sin2u, cos2u, x, y, sinO, cosO, cosi, mu, omge, Ak;
     double xg, yg, zg, sino, coso;
     int n, sys, prn;
 
@@ -282,7 +289,13 @@ extern void eph2pos(gtime_t time, const eph_t* eph, double* rs, double* dts, dou
             omge = OMGE;
             break;
     }
-    M = eph->M0 + (sqrt(mu / (eph->A * eph->A * eph->A)) + eph->deln) * tk;
+    /* CNAV-family ephemerides (GPS CNAV, BDS B-CNAV1/2/3) broadcast a
+     * time-varying semi-major axis A(tk) = A0 + Adot*tk and a mean-motion
+     * rate correction n = n0 + deln + ndot/2*tk (e.g. BDS-SIS-ICD-B1C-1.0
+     * Table 7-2). Legacy LNAV/D1/D2/INAV records decode with Adot=ndot=0,
+     * which reduces both expressions to the previous code exactly. */
+    Ak = eph->A + eph->Adot * tk;
+    M = eph->M0 + (sqrt(mu / (eph->A * eph->A * eph->A)) + eph->deln + 0.5 * eph->ndot * tk) * tk;
 
     for (n = 0, E = M, Ek = 0.0; fabs(E - Ek) > RTOL_KEPLER && n < MAX_ITER_KEPLER; n++) {
         Ek = E;
@@ -298,7 +311,7 @@ extern void eph2pos(gtime_t time, const eph_t* eph, double* rs, double* dts, dou
     trace(NULL, 4, "kepler: sat=%2d e=%8.5f n=%2d del=%10.3e\n", eph->sat, eph->e, n, E - Ek);
 
     u = atan2(sqrt(1.0 - eph->e * eph->e) * sinE, cosE - eph->e) + eph->omg;
-    r = eph->A * (1.0 - eph->e * cosE);
+    r = Ak * (1.0 - eph->e * cosE);
     i = eph->i0 + eph->idot * tk;
     sin2u = sin(2.0 * u);
     cos2u = cos(2.0 * u);
@@ -501,7 +514,18 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
             continue;
         }
         if (sys == SYS_CMP) {
-            if (iode >= 0 && ((int)nav->eph[i].toes % 2048) != (iode * 8) % 2048) {
+            if (sel == 1) {
+                /* B-CNAV (B1C/B2a) selection for PPP-B2b: corrections reference
+                 * the CNAV IODC/IODE ([1 in mrtk_b2b.c] 6.2.3.2), so match the
+                 * explicit iode of CNAV1/CNAV2 records (RINEX 4 types CNV1/CNV2;
+                 * eph->type 2/3) instead of the D1/D2 toes-derived CSSR IODE. */
+                if (nav->eph[i].type != 2 && nav->eph[i].type != 3) {
+                    continue;
+                }
+                if (iode >= 0 && nav->eph[i].iode != iode) {
+                    continue;
+                }
+            } else if (iode >= 0 && ((int)nav->eph[i].toes % 2048) != (iode * 8) % 2048) {
                 continue;
             }
         } else {
@@ -539,7 +563,8 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
          * eph[]) before the CSSR SSR transitions to that IODE; without this
          * fallback, seleph() returns NULL for ~55 s on every Galileo IODnav
          * update, causing periodic DGPS dips. See lessons.md L-041. */
-        int slot_count = (sys == SYS_GAL) ? 2 : 1; /* GAL has I/NAV + F/NAV */
+        /* GAL has I/NAV + F/NAV, BDS B-CNAV1 (PPP-B2b) is in set 1 in real time */
+        int slot_count = (sys == SYS_GAL || (sys == SYS_CMP && sel == 1)) ? 2 : 1;
         int k;
         for (k = 0; k < slot_count; k++) {
             int slot = (sat - 1) + MAXSAT * k;
@@ -548,7 +573,11 @@ eph_t* seleph(gtime_t time, int sat, int iode, const nav_t* nav) {
                 continue;
             }
             if (sys == SYS_CMP) {
-                if (((int)e->toes % 2048) != (iode * 8) % 2048) {
+                if (sel == 1) {
+                    if ((e->type != 2 && e->type != 3) || e->iode != iode) {
+                        continue;
+                    }
+                } else if (((int)e->toes % 2048) != (iode * 8) % 2048) {
                     continue;
                 }
             } else if (e->iode != iode) {
@@ -770,7 +799,7 @@ static int satpos_ssr(gtime_t time, gtime_t teph, int sat, const nav_t* nav, int
                       double* var, int* svh) {
     const ssr_t* ssr;
     eph_t* eph;
-    double t1, t2, t3, er[3], ea[3], ec[3], rc[3], deph[3], dclk, dant[3] = {0}, tk;
+    double t1, t2, t3, er[3], ea[3], ec[3], rc[3], deph[3], dclk, dant[3] = {0}, tk, maxage1, maxage2;
     int i, sys;
 
     trace(NULL, 4, "satpos_ssr: time=%s sat=%2d\n", time_str(time, 3), sat);
@@ -796,8 +825,28 @@ static int satpos_ssr(gtime_t time, gtime_t teph, int sat, const nav_t* nav, int
     t2 = timediff(time, ssr->t0[1]);
     t3 = timediff(time, ssr->t0[2]);
 
-    /* ssr orbit and clock correction (ref [4]) */
-    if (fabs(t1) > MAXAGESSR || fabs(t2) > MAXAGESSR) {
+    /* ssr orbit and clock correction (ref [4]).
+     * The orbit age limit honours the service-declared update interval when it
+     * exceeds MAXAGESSR: PPP-B2b broadcasts orbit corrections nominally valid
+     * for 96 s (udi[0]=96, BDS-SIS-ICD-PPP-B2b-1.0 Table 6-12) and updates
+     * each satellite roughly every 57 s, so a fixed 60 s gate rejects healthy
+     * corrections. Sources with udi[0] <= MAXAGESSR (MADOCA, HAS) keep the
+     * previous behaviour, and MAXAGESSR_UDI caps the extension so an RTCM-SSR
+     * stream declaring a long udint (up to 10800 s) cannot make hours-old
+     * orbits acceptable. */
+    maxage1 = ssr->udi[0] > MAXAGESSR ? (ssr->udi[0] < MAXAGESSR_UDI ? ssr->udi[0] : MAXAGESSR_UDI) : MAXAGESSR;
+    /* PPP-B2b clocks: Table 6-12 gives a 12 s nominal validity, but the live
+     * corrections arrive 6-8 s after their epoch and are renewed every 6 s, so
+     * a 12 s age limit rejects healthy clocks. MAXAGESSR_B2BCLK (as cssrlib's
+     * clock limit) still stops a clock that is no longer renewed sooner than
+     * MAXAGESSR. Other sources keep MAXAGESSR. */
+    maxage2 = ssr->vendor == SSR_VENDOR_B2B ? MAXAGESSR_B2BCLK : MAXAGESSR;
+    /* SouthPAN PVS: 100 s validity from reception of the MT32 (SBAS-STN-0001
+     * 5.3.2); t0 is the reception time and udi is 0 */
+    if (ssr->vendor == SSR_VENDOR_PVS) {
+        maxage1 = maxage2 = MAXAGESSR_PVS;
+    }
+    if (fabs(t1) > maxage1 || fabs(t2) > maxage2) {
         trace(NULL, 2, "age of ssr error: %s sat=%2d t=%.0f %.0f\n", time_str(time, 0), sat, t1, t2);
         *svh = -1;
         return 0;
@@ -842,6 +891,26 @@ static int satpos_ssr(gtime_t time, gtime_t teph, int sat, const nav_t* nav, int
 
         /* relativity correction */
         dts[0] -= 2.0 * dot(rs, rs + 3, 3) / CLIGHT / CLIGHT;
+
+        /* SouthPAN PVS: the DFMC clock correction refers to the GPS L1/L5
+         * iono-free clock, so TGD is removed (as cssrlib). Without it the GPS
+         * L1/L5 PPP on ALBY 2025-233 has a 5.7 m vertical bias. */
+        if (ssr->vendor == SSR_VENDOR_PVS && sys == SYS_GPS) {
+            dts[0] -= eph->tgd[0];
+        }
+    }
+    /* SouthPAN PVS: the MT32 orbit correction is ECEF and is added to the
+     * broadcast position, which already refers to the antenna phase centre:
+     * no satellite antenna offset is added (brdc+ssrcom is rejected for PVS) */
+    if (ssr->vendor == SSR_VENDOR_PVS) {
+        for (i = 0; i < 3; i++) {
+            rs[i] += deph[i];
+        }
+        dts[0] += dclk / CLIGHT;
+        *var = var_urassr(ssr->ura);
+        trace(NULL, 5, "satpos_ssr: %s sat=%2d pvs deph=%6.3f %6.3f %6.3f dclk=%6.3f\n", time_str(time, 2), sat,
+              deph[0], deph[1], deph[2], dclk);
+        return 1;
     }
     /* radial-along-cross directions in ecef */
     if (!normv3(rs + 3, ea)) {
@@ -912,6 +981,80 @@ extern int satpos(gtime_t time, gtime_t teph, int sat, int ephopt, const nav_t* 
     }
     *svh = -1;
     return 0;
+}
+/* Cache ECEF signal PCOs relative to the IF phase center already in rs
+ * (three components per ANTEX slot; unused slots stay zero). Use the same
+ * transmit epoch as satposs() and the same nominal axes as satantoff(). */
+extern void satantpco(gtime_t teph, const obsd_t* obs, const double* rs, const nav_t* nav, double* dant) {
+    int sat = obs->sat, j, k, sys, a1, a2;
+    double pr = 0.0, dt, xyz[6], clk[2], sun[3], erpv[5] = {0}, r[3], ez[3], ey[3], ex[3], es[3];
+    double ref[3];
+    gtime_t tx;
+    const pcv_t* pcv;
+    if (sat <= 0 || sat > MAXSAT) {
+        return;
+    }
+    pcv = nav->pcvs + sat - 1;
+    sys = satsys_bd2(sat, NULL);
+    a1 = freq_idx2ant_idx(sys, 0);
+    a2 = freq_idx2ant_idx(sys, 1);
+    /* ANTEX currently has no per-slot presence flag. Do not guess a missing
+     * reference or frequency from a zero placeholder or a neighboring slot. */
+    if (pcv->sat != sat || a1 < 0 || a1 >= NFREQPCV - 1 || a2 < 0 || a2 >= NFREQPCV - 1 || a1 == a2 ||
+        !norm(pcv->off[a1], 3) || !norm(pcv->off[a2], 3)) {
+        trace(NULL, 3, "satantpco: missing reference ANTEX PCO sat=%d\n", sat);
+        return;
+    }
+    for (j = 0; j < NFREQ; j++) {
+        if ((pr = obs->P[j]) != 0.0) {
+            break;
+        }
+    }
+    if (j >= NFREQ || !isfinite(pr)) {
+        return;
+    }
+    tx = timeadd(obs->time, -pr / CLIGHT);
+    if (!ephclk(tx, teph, sat, nav, &dt) || !peph2pos(timeadd(tx, -dt), sat, nav, 0, xyz, clk, NULL)) {
+        trace(NULL, 3, "satantpco: cannot recover precise CoM sat=%d\n", sat);
+        return;
+    }
+    tx = timeadd(tx, -dt);
+    sunmoonpos(gpst2utc(tx), erpv, sun, NULL, NULL);
+    for (j = 0; j < 3; j++) {
+        r[j] = -xyz[j];
+        ref[j] = rs[j] - xyz[j];
+    }
+    if (!normv3(r, ez)) {
+        return;
+    }
+    for (j = 0; j < 3; j++) {
+        r[j] = sun[j] - xyz[j];
+    }
+    if (!normv3(r, es)) {
+        return;
+    }
+    cross3(ez, es, r);
+    if (!normv3(r, ey)) {
+        return;
+    }
+    cross3(ey, ez, ex);
+    for (j = 0; j < NFREQ; j++) {
+        const char* signal;
+        int slot;
+        if (!obs->code[j] || obs->P[j] == 0.0 || obs->L[j] == 0.0) {
+            continue;
+        }
+        signal = code2obs(obs->code[j]);
+        slot = freq_num2ant_idx(sys, signal[0] >= '1' && signal[0] <= '9' ? signal[0] - '0' : 0);
+        if (slot < 0 || slot >= NFREQPCV - 1 || slot != freq_idx2ant_idx(sys, j) || !norm(pcv->off[slot], 3)) {
+            trace(NULL, 3, "satantpco: missing or mismatched ANTEX PCO sat=%d signal=%s slot=%d\n", sat, signal, slot);
+            continue;
+        }
+        for (k = 0; k < 3; k++) {
+            dant[3 * slot + k] =
+                ex[k] * pcv->off[slot][0] + ey[k] * pcv->off[slot][1] + ez[k] * pcv->off[slot][2] - ref[k];
+        }
+    }
 }
 /* satellite positions and clocks ----------------------------------------------
  * compute satellite positions, velocities and clocks
@@ -987,7 +1130,7 @@ extern void satposs(gtime_t teph, const obsd_t* obs, int n, const nav_t* nav, in
                 continue;
             }
             dts[1 + i * 2] = 0.0;
-            *var = SQR(STD_BRDCCLK);
+            var[i] = SQR(STD_BRDCCLK);
         }
     }
     for (i = 0; i < n && i < 2 * MAXOBS; i++) {

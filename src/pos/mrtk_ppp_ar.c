@@ -137,6 +137,15 @@ static void get_wavelength(int sat, double* lam) {
         }
     }
 }
+/* BDS-3 IGSO satellite listed by set_bds3igso() (default C06-C08) ----------*/
+static int is_bds3_igso(int sat) {
+    int prn;
+
+    if (satsys_bd2(sat, &prn) != SYS_CMP) {
+        return 0;
+    }
+    return is_bds3igso(prn);
+}
 /* exclude satellite ---------------------------------------------------------*/
 static int exc_sat_sd(rtk_t* rtk, const obsd_t* obs, int exc, double el, int nf, int sys) {
     double elmask;
@@ -200,7 +209,7 @@ static int gen_sat_sd(rtk_t* rtk, const obsd_t* obs, int n, const int* exc, cons
             }
 
             /* exclude IGSO for reference satellite */
-            if (obs[j].sat == satid2no("C38") || obs[j].sat == satid2no("C39") || obs[j].sat == satid2no("C40")) {
+            if (is_bds3_igso(obs[j].sat)) {
                 continue;
             }
 
@@ -671,7 +680,7 @@ static int search_amb_lambda(rtk_t* rtk, const obsd_t* obs, int n, const double*
         if (fabs(N[i] - N[i + na]) < 0.001) {
             nm++;
         } else {
-            exc_sat_flag[sat1s[i] - 1] = (int)fabs(N[i] - N[i + na]);
+            exc_sat_flag[sat1s[i] - 1] = 1; /* Boolean flag; upstream MADOCALIB truncates 0.999... to 0. */
         }
     }
     trace(NULL, 3, "search_amb_lambda(%4d): %s na=%2d nm= %2d match_rate=%7.2f\n", __LINE__, tstr, na, nm,
@@ -813,7 +822,7 @@ static int exc_sat_par(rtk_t* rtk, int* sat1, int* sat2, const double* el1, cons
         if (sys & SYS_BD2) {
             el -= offset;
         } else if (sys & SYS_CMP) {
-            if (sat1[i] == satid2no("C38") || sat1[i] == satid2no("C39") || sat1[i] == satid2no("C40")) {
+            if (is_bds3_igso(sat1[i])) {
                 el -= offset;
             }
         } else if (sys & SYS_QZS) {
@@ -959,6 +968,17 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
     }
     info = update_states(x, P, D, rtk->nx, N, a, na, sat1s, frqs, STEP_NL);
     rtk->sol.age = (float)i;
+    if (info) {
+        for (i = 0; i < na; i++) {
+            rtk->ssat[sat1s[i] - 1].fix[0] = rtk->ssat[sat2s[i] - 1].fix[0] = 0;
+        }
+        trace(NULL, 1, "ppp_amb_ILS(%4d): %s narrow-lane update failed (info=%d)\n", __LINE__, tstr, info);
+        free(D);
+        free(Q);
+        free(xp);
+        free(Pp);
+        return sol_fix_wl; /* x/P still contain the accepted wide-lane solution */
+    }
 
     /* test by standard deviation of position */
     for (i = 0; i < 3; i++) {
@@ -988,7 +1008,7 @@ static int ppp_amb_ILS(rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav
     free(Q);
     free(xp);
     free(Pp);
-    return info ? sol_fix_wl : 2; /* narrow-lane fixed */
+    return 2; /* narrow-lane fixed */
 }
 /* ambiguity resolution in ppp -----------------------------------------------*/
 extern int ppp_ar(mrtk_ctx_t* ctx, rtk_t* rtk, const obsd_t* obs, int n, int* exc, const nav_t* nav, const double* azel,

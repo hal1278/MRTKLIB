@@ -1658,7 +1658,7 @@ extern int decode_frame(const uint8_t* buff, eph_t* eph, alm_t* alm, double* ion
     return 1;
 }
 /* route a QZSS L6 frame from a receiver container (UBX/SBF) ----------------*/
-extern int decode_qzss_l6frame(rtcm_t* rtcm, int is_l6d) {
+extern int decode_qzss_l6frame(rtcm_t* rtcm, int is_l6d, double tag) {
     l6_header_t hdr;
     int ret;
 
@@ -1675,14 +1675,19 @@ extern int decode_qzss_l6frame(rtcm_t* rtcm, int is_l6d) {
             return 17;
         case L6_SVC_MADOCA:
             /* remap "L6E SSR decoded" (10) so it is not read as a CLAS frame */
+            set_mcssr_ftag(tag);
             ret = decode_qzss_l6emsg(rtcm);
             return ret == 10 ? 15 : ret;
         case L6_SVC_NULL:
-            /* null messages keep their pre-#351 path until #344 decides how
-             * CLAS handles them: L6D -> CLAS, L6E -> MADOCA (alert -> -1) */
+            /* L6D: dropped, so it never reaches the CLAS demux (msgid 0 would
+             * read as transmit pattern 0) nor the iono decoder (#344).
+             * L6E: the MADOCA decoder sees the alert flag and returns -1
+             * without clearing corrections (IS-QZSS-MDC-004 5.4.2). */
             if (is_l6d) {
-                return 10;
+                trace(NULL, 2, "L6 frame: null message prn=%d dropped\n", hdr.prn);
+                return 0;
             }
+            set_mcssr_ftag(tag);
             ret = decode_qzss_l6emsg(rtcm);
             return ret == 10 ? 15 : ret;
         default:
@@ -1872,6 +1877,8 @@ extern int input_raw(raw_t* raw, rtcm_t* rtcm, int format, uint8_t data) {
             return input_rt17(raw, data);
         case STRFMT_SEPT:
             return input_sbf(raw, rtcm, data);
+        case STRFMT_DGS:
+            return input_dgs(raw, rtcm, data);
     }
     return 0;
 }

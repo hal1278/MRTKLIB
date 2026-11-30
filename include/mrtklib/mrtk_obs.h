@@ -155,7 +155,7 @@ int screent(gtime_t time, gtime_t ts, gtime_t te, double tint);
  * @param[in] base  Rover or base-station (0:rover, 1:base station)
  * @param[in] idx   Frequency index (0:L1, 1:L2, 2:L3,...)
  * @param[in] el    Elevation angle (rad)
- * @param[in] snr   C/N0 (dBHz)
+ * @param[in] snr   C/N0 (dBHz); 0 or less means unknown and is never masked
  * @param[in] mask  SNR mask
  * @return Status (1:masked, 0:unmasked)
  */
@@ -243,6 +243,13 @@ const uint8_t* mrtk_get_signal_priority(int sys, mrtk_band_t band);
 void mrtk_use_claslib_qzs_l1_priority(int on);
 
 /**
+ * @brief claslib QZSS L1 code order (C > S > L > X > Z).
+ * @return Code list in priority order, 0-terminated or MRTK_MAX_SIG_PRIORITY
+ *         long. Independent of mrtk_use_claslib_qzs_l1_priority().
+ */
+const uint8_t* mrtk_claslib_qzs_l1_priority(void);
+
+/**
  * @brief Convert physical band to base carrier frequency (Hz).
  * @param[in] band  Physical frequency band
  * @return Base carrier frequency (Hz), 0.0 on error.
@@ -307,6 +314,72 @@ int mrtk_sigcfg_to_obsdef(const mrtk_sigcfg_t* cfg);
  *         MRTK_SIGCFG_NOOPINION if this system has no sigcfg entry.
  */
 int mrtk_sigcfg_freq_idx(int sys, uint8_t code, const mrtk_sigcfg_t* cfg, int nex);
+
+/*============================================================================
+ * Signal Plan and Resolver (#598, #604)
+ *===========================================================================*/
+
+#define MRTK_SIGPLAN_NSYS 8 /* GPS, GLO, GAL, QZS, SBS, BDS-3, NavIC, BDS-2 */
+
+/**
+ * @brief Per-engine signal plan: the band each engine slot f stands for.
+ *
+ * Engines address observations by slot f (0..NFREQ-1) and read them through
+ * mrtk_sigplan_resolve() instead of indexing obsd_t directly, so the storage
+ * layout of obsd_t can later change without touching the engines (#608).
+ * Until #600 moves the band layout into the solver, a plan is a snapshot of the
+ * obsdef tables (mrtk_sigplan_from_obsdef()); the struct is provisional until
+ * then. It holds the band of each slot, not the code priority within the band.
+ */
+typedef struct {
+    uint8_t freq_num[MRTK_SIGPLAN_NSYS][NFREQ]; /* frequency number of slot f (0: no band) */
+} mrtk_sigplan_t;
+
+/**
+ * @brief Build a signal plan from the obsdef tables in force.
+ * @param[out] plan  Signal plan
+ */
+void mrtk_sigplan_from_obsdef(mrtk_sigplan_t* plan);
+
+/**
+ * @brief Frequency number of an engine slot in a signal plan.
+ *
+ * The row is chosen by satsys_bd2(), so the bds2_sats setting in force at the
+ * call decides whether a BeiDou satellite reads the BDS-2 row. For those
+ * satellites the band matches the stored layout of RINEX input but not always
+ * that of the RTCM3 MSM and receiver decoders, which place them by the BDS-3
+ * table (see mrtk_sigplan_resolve()).
+ *
+ * @param[in] plan  Signal plan
+ * @param[in] sat   Satellite number
+ * @param[in] f     Engine slot (0..NFREQ-1)
+ * @return Frequency number (1,2,5,...); 0 if the plan has no band at slot f.
+ */
+int mrtk_sigplan_freq_num(const mrtk_sigplan_t* plan, int sat, int f);
+
+/**
+ * @brief Resolve an engine slot to the observation entry that holds it.
+ *
+ * The entry is an index into obs->P[], L[], D[], SNR[], LLI[] and code[]; it is
+ * opaque to the caller. While obsd_t keeps the obsdef layout the entry of slot f
+ * is f, so reading through the resolver is identical to a direct obs->P[f] read.
+ * The entry may be empty (P / L / D zero) like a direct read, and the plan is
+ * not consulted until the storage changes (#608).
+ *
+ * @param[in] plan  Signal plan
+ * @param[in] obs   Observation record
+ * @param[in] f     Engine slot (0..NFREQ-1)
+ * @return Entry index; -1 if f is out of range (0..NFREQ-1).
+ */
+int mrtk_sigplan_resolve(const mrtk_sigplan_t* plan, const obsd_t* obs, int f);
+
+/**
+ * @brief Frequency number of an observation entry, from its observed code.
+ * @param[in] obs  Observation record
+ * @param[in] e    Entry index (mrtk_sigplan_resolve()); negative: none
+ * @return Frequency number (1,2,5,...); 0 if e < 0 or the entry has no code.
+ */
+int mrtk_obs_entry_freq_num(const obsd_t* obs, int e);
 
 #ifdef __cplusplus
 }

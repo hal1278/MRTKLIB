@@ -29,7 +29,7 @@ TOML section: `[positioning]`
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
 | `mode` | enum | All | Positioning mode selector. `single` · `dgps` · `kinematic` · `static` · `movingbase` · `fixed` · `ppp-kine` · `ppp-static` · `ppp-fixed` · `ppp-rtk` · `ssr2osr` · `ssr2osr-fixed` · `vrs-rtk` |
-| `correction` | enum | PPP, PPP-RTK, VRS | Correction source (lowercase; parsing is case-sensitive). Decouples the augmentation source from `mode`. `none` · `igs` (precise SP3/CLK files) · `igs-rts` (real-time RTCM-SSR / IGS-SSR MT4076; float PPP) · `qzs-madoca` · `qzs-clas` · `gal-has`† · `bds-b2b`† (†reserved/not yet implemented). Optional: when omitted it is inferred from `mode` + `satellite_ephemeris` for backward compatibility. **`igs-rts` is never inferred and must be set explicitly** (it shares `satellite_ephemeris = "brdc+ssrapc"` with `qzs-madoca`); it requires `satellite_ephemeris = "brdc+ssrapc"` or `"brdc+ssrcom"`. See [Positioning Configuration Model](../design/configuration.md). **Note:** `igs` enables conventional IGS-products float PPP for both geodetic receivers (e.g. GPS L1+L2, Galileo E1+E5a) and receivers that provide the 2nd frequency only as Galileo **E5b** / BeiDou **B2I** (no E5a/B3I, e.g. u-blox F9P) — the iono-free pair is selected from the available observations (fixed in v0.6.7, see [#135](https://github.com/h-shiono/MRTKLIB/issues/135)). |
+| `correction` | enum | PPP, PPP-RTK, VRS | Correction source (lowercase; parsing is case-sensitive). Decouples the augmentation source from `mode`. `none` · `igs` (precise SP3/CLK files) · `igs-rts` (real-time RTCM-SSR / IGS-SSR MT4076; float PPP) · `qzs-madoca` · `qzs-clas` · `gal-has` · `bds-b2b` · `southpan-pvs` (SouthPAN PVS, DFMC L5 MT32 of PRN 122; float PPP on GPS L1/L5 + Galileo E1/E5a, no ambiguity resolution). Optional: when omitted it is inferred from `mode` + `satellite_ephemeris` for backward compatibility. **`igs-rts` is never inferred and must be set explicitly** (it shares `satellite_ephemeris = "brdc+ssrapc"` with `qzs-madoca`); it requires `satellite_ephemeris = "brdc+ssrapc"` or `"brdc+ssrcom"`, as do `gal-has`, `bds-b2b` and `southpan-pvs`. See [Positioning Configuration Model](../design/configuration.md). **Note:** `igs` enables conventional IGS-products float PPP for both geodetic receivers (e.g. GPS L1+L2, Galileo E1+E5a) and receivers that provide the 2nd frequency only as Galileo **E5b** / BeiDou **B2I** (no E5a/B3I, e.g. u-blox F9P) — the iono-free pair is selected from the available observations (fixed in v0.6.7, see [#135](https://github.com/h-shiono/MRTKLIB/issues/135)). |
 | `frequency` | enum | All | Number of carrier frequencies to use. CLAS PPP-RTK requires `l1+2` (nf=2). `l1` · `l1+2` · `l1+2+3` · `l1+2+3+4` · `l1+2+3+4+5` |
 | `solution_type` | enum | PP | Filter direction for post-processing. `forward` · `backward` · `combined` |
 | `elevation_mask` | float | All | Minimum satellite elevation angle (degrees). Satellites below this are excluded. |
@@ -37,6 +37,8 @@ TOML section: `[positioning]`
 | `satellite_ephemeris` | enum | All | Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK. `brdc` · `precise` · `brdc+sbas` · `brdc+ssrapc` · `brdc+ssrcom` |
 | `systems` | string[] | All | GNSS constellations to use. Accepts a human-readable string list like `["GPS", "Galileo"]`. The low-level `constellations` key (integer/string bitmask, legacy `pos1-navsys` form) is also accepted for backward compatibility; `systems` supersedes it when both are present. |
 | `excluded_sats` | string[] | All | Satellites to exclude, as a PRN list (e.g. `["G01", "G02"]`). Prefix a PRN with `+` to force inclusion instead, overriding the health and URA checks (a satellite with no ephemeris is still dropped). The legacy space-separated string form (`"G01 G02"`) is also accepted. |
+| `bds2_sats` | string[] | All | BeiDou satellites in PRN 1-18 that are **BDS-2** (e.g. `["C09", "C10"]`; ranges such as `"C01-C18"` are accepted). Since the BeiDou PRN reassignment of 2026-04-10 to 04-21, BDS-3 satellites also use PRN 1-18, so the generation can no longer be inferred from the PRN. An unlisted PRN 1-18 is treated as BDS-3; PRN 19 and above are always BDS-3. Default: no BDS-2 (as MADOCALIB 2.2). When BeiDou is enabled and this key is absent, `mrtk post` and `mrtk run` print a warning; set `[]` explicitly to silence it. Use `["C09", "C10"]` for data after 2026-04-21 and `["C01-C18"]` for data before 2026-04-10. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
+| `bds_geo_sats` | string[] | PPP | BeiDou-3 GEO satellites, the PPP-B2b transmitters (`correction = "bds-b2b"`). Only B2b-I frames from these PRNs are decoded as PPP-B2b; the IGSO/MEO B2b-I signal carries B-CNAV3 navigation frames that pass the same CRC. Default (empty or absent): `C01-C04`, the GEO PRNs since 2026-04-21. Use `["C59-C62"]` for data before 2026-04-17. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
 | `signals` | string[] | All | Explicit RINEX3-style signal code list (`{sys}{freq}{attr}`, e.g. `["G1C", "G2W", "R1C", "R2C", "E1C", "E7Q", "J1C", "J2L"]`). When set it is the **authoritative** signal selection: it overrides `frequency` / the `[signals]` presets, derives the number of frequencies, **and** selects which observation code occupies each band's slot during real-time raw decoding (so e.g. GLONASS L2C/A can be used as the iono-free 2nd frequency without the legacy `-RL2C` receiver option — see [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). List **every** band you want, for every constellation you want to constrain — `signals = ["R2C"]` alone derives nf=1 (single-frequency). A constellation you omit entirely keeps its default signal selection. |
 | `robust` | enum | SPP | Robust estimation strategy for single-point positioning (down-weights outliers via M-estimation). `off` · `igg3` |
 | `robust_k0` | float | SPP | IGG-III robust weighting lower threshold k0 (standardized residual). Residuals below k0 keep full weight. |
@@ -104,9 +106,9 @@ TOML section: `[positioning.corrections]`
 | `shapiro_delay` | boolean | PPP-RTK, VRS | Apply relativistic Shapiro time delay correction. |
 | `exclude_qzs_ref` | boolean | PPP-RTK, VRS | Exclude QZS satellites from reference satellite selection in DD processing. |
 | `no_phase_bias_adj` | boolean | PPP-RTK, VRS | Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections. |
-| `gps_frequency` | enum | PPP-RTK, VRS | GPS frequency pair selection for CLAS processing. `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
+| `gps_frequency` | enum | PPP-RTK, VRS | GPS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists GPS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2). `auto` · `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
 | `snr_fixed` | integer | SSR2OSR | Fixed output SNR (integer dB-Hz). 0 uses the elevation-dependent SNR model. |
-| `qzs_frequency` | enum | PPP-RTK, VRS | QZS frequency pair selection for CLAS processing. `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
+| `qzs_frequency` | enum | PPP-RTK, VRS | QZS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists QZS L5 but not L2, `l1` when it lists L1 only, else the claslib default (L2). `auto` · `l1` · `l1+l2` · `l1+l5` · `l1+l2+l5` · `l1+l5(l2)` |
 | `tidal_correction` | enum | PPP, PPP-RTK, VRS | Tidal displacement correction. Option `solid+otl-clasgrid+pole` uses CLAS grid-based ocean tide loading. `off` · `on` · `otl` · `solid+otl-clasgrid+pole` |
 
 ## Positioning — SPP
@@ -191,7 +193,7 @@ TOML section: `[positioning.clas.resilience]`
 |:---------|:-----|:------|:------------|
 | `max_obs_loss` | float | PPP-RTK | Maximum observation gap duration before filter reset (s). |
 | `float_count` | integer | PPP-RTK, VRS | Number of float epochs before triggering filter reset. |
-| `l6_merge` | integer | PPP-RTK, VRS | L6 message merge mode for CLAS corrections, across the two CLAS transmit pattern channels. `0` = off (channel 0 only). `1` = merge, choosing the per-satellite channel with more valid observations. `2` = merge with load-balanced channel choice. Applies to post-processing PPP-RTK (since the dual-channel correction merge, [#303](https://github.com/h-shiono/MRTKLIB/issues/303)) and VRS-RTK, and to real-time `mrtk run` ([#309](https://github.com/h-shiono/MRTKLIB/issues/309)), where a channel is keyed to an L6 transmit pattern — two `clas` input streams, or one UBX/SBF stream carrying both patterns. Enabled by default in the real-time CLAS configs; an epoch in which only one channel has corrections is served from that channel, so a satellite handover on one pattern does not interrupt positioning. |
+| `l6_merge` | integer | PPP-RTK, VRS | L6 message merge mode for CLAS corrections, across the two CLAS transmit pattern channels. `0` = off (channel 0 only). `1` = merge, choosing the per-satellite channel with more valid observations. `2` = merge with load-balanced channel choice. Applies to post-processing PPP-RTK (since the dual-channel correction merge, [#303](https://github.com/h-shiono/MRTKLIB/issues/303)) and VRS-RTK, and to real-time `mrtk run` ([#309](https://github.com/h-shiono/MRTKLIB/issues/309)), where a channel is keyed to an L6 transmit pattern — two `clas` input streams, or one UBX/SBF/DGS stream carrying both patterns. Enabled by default in the real-time CLAS configs; an epoch in which only one channel has corrections is served from that channel, so a satellite handover on one pattern does not interrupt positioning. |
 | `reset_interval` | integer | PPP-RTK, VRS | Regular filter reset interval (s). 0 = disabled. |
 
 ## Positioning — CLAS Adaptive Filter
@@ -217,6 +219,7 @@ TOML section: `[ambiguity_resolution]`
 | `glonass_ar` | enum | RTK | GLONASS ambiguity resolution mode. `off` · `on` |
 | `bds_ar` | boolean | RTK, PPP-RTK | BDS ambiguity resolution enable/disable. |
 | `qzs_ar` | boolean | PPP-RTK, VRS | QZS ambiguity resolution mode. |
+| `bds3_igso_sats` | string[] | PPP | BeiDou-3 IGSO satellites, which PPP-AR never takes as the reference satellite and excludes first in partial AR (ranges such as `"C06-C08"` are accepted). Default (empty or absent): `C06-C08`, the IGSO PRNs since the 2026-04 PRN reassignment. Use `["C38-C40"]` for data before 2026-04-10. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md). |
 | `systems` | integer | PPP | Constellation bitmask for AR. Limits which systems participate in integer ambiguity resolution. |
 
 ## Ambiguity Resolution — Thresholds
@@ -266,7 +269,7 @@ TOML section: `[ambiguity_resolution.hold]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `variance` | float | PPP-RTK, VRS | Variance of held ambiguity pseudo-observation (cyc²). Controls how tightly held ambiguities constrain the filter. |
+| `variance` | float | RTK, PPP-RTK, VRS | Variance of held ambiguity pseudo-observation (cyc²). Controls how tightly held ambiguities constrain the filter. Unset: 0.001. RTK and PPP-RTK use 0.001 for values <= 0 (a `.conf` saved by an older `mrtk run` may carry 0); VRS uses the value as given. |
 
 ## Rejection Criteria
 
@@ -274,7 +277,8 @@ TOML section: `[rejection]`
 
 | TOML Key | Type | Modes | Description |
 |:---------|:-----|:------|:------------|
-| `innovation` | float | RTK, PPP | Innovation (pre-fit residual) threshold (m). Observations exceeding this are rejected. |
+| `innovation` | float | RTK, PPP, PPP-RTK | Innovation (pre-fit residual) threshold. Observations exceeding this are rejected. RTK (m): carrier phase, and pseudorange unless `code_innovation` is set; 0 disables the test. PPP (m): all residuals. PPP-RTK: fallback (σ) for each of `l1_l2_residual`, `dispersive` and `non_dispersive` left at 0; positive per-component thresholds stay active when this is 0. Legacy names `pos2-rejionno`, `pos2-rejphase` (demo5, read only). |
+| `code_innovation` | float | DGPS, RTK | Pseudorange double-difference innovation threshold (m). Unset: same as `innovation`; 0: no pseudorange innovation test. |
 | `l1_l2_residual` | float | PPP-RTK, VRS | L1/L2 residual rejection threshold (σ). |
 | `dispersive` | float | PPP-RTK, VRS | Dispersive (ionospheric) residual rejection threshold (σ). |
 | `non_dispersive` | float | PPP-RTK, VRS | Non-dispersive (geometric) residual rejection threshold (σ). |
@@ -312,6 +316,7 @@ TOML section: `[kalman_filter.measurement_error]`
 | `code_phase_ratio_L1` | float | All | Code/phase measurement error ratio for L1. Code error = phase error × ratio. Typical: 100. |
 | `code_phase_ratio_L2` | float | All | Code/phase measurement error ratio for L2. |
 | `code_phase_ratio_L5` | float | All | Code/phase measurement error ratio for L5. |
+| `semicodeless_code_factor` | float | PPP | Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), applied on top of the code/phase ratio. 1.0 = off. Uncombined model only (no effect with `ionosphere = "dual-freq"`). Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is clearly noisier than C1C in the data (#616). |
 | `phase` | float | All | Base carrier phase measurement error (m). Used in elevation-dependent weighting: error = phase + phase_elevation / sin(el). |
 | `phase_elevation` | float | All | Elevation-dependent carrier phase error coefficient (m). |
 | `phase_baseline` | float | RTK | Baseline-length-dependent phase error (m/10km). Proportional to rover–base distance. |
@@ -430,6 +435,7 @@ TOML section: `[output]`
 | `static_solution` | enum | PP | Static mode output control. `all` · `single` |
 | `nmea_interval_1` | float | All | NMEA GGA/RMC output interval (s). |
 | `nmea_interval_2` | float | All | NMEA GSA/GSV output interval (s). |
+| `clas_nmea_source_id` | boolean | PPP-RTK | Write the CLAS L6 source as the NMEA GGA station id: P1*100 + P2*10 + F, P1/P2 = L6 PRN - 192 of channel 1/2 (0: none), F = facility + 1 (9: channels differ). On by default. |
 | `solution_status` | enum | PP | Solution status output level. `off` · `state` · `residual` |
 
 ## Files
@@ -504,7 +510,7 @@ path = "rover.log"
 |:----|:-----|:------------|
 | `type` | string | Stream type: `serial` · `file` · `tcpsvr` · `tcpcli` · `ntrip` · `off` |
 | `path` | string | Stream path (serial device, file path, or URL) |
-| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` |
+| `format` | string | Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` |
 | `nmeareq` | boolean | Send NMEA position request to stream |
 | `nmealat` | float | NMEA request latitude (degrees) |
 | `nmealon` | float | NMEA request longitude (degrees) |

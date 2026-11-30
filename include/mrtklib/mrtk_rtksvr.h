@@ -30,6 +30,7 @@
 extern "C" {
 #endif
 
+#include "mrtklib/mrtk_b2b.h"
 #include "mrtklib/mrtk_clas.h"
 #include "mrtklib/mrtk_context.h"
 #include "mrtklib/mrtk_foundation.h"
@@ -94,6 +95,7 @@ typedef struct {                      /* RTK server type */
     mrtk_ctx_t* ctx;                  /* runtime context */
     clas_ctx_t* clas;                 /* CLAS CSSR decoder context (NULL if unused) */
     has_t* has;                       /* Galileo HAS decoder context (NULL if unused) */
+    b2b_t* b2b;                       /* BeiDou PPP-B2b decoder context (NULL if unused) */
     mdcl6d_t* mdciono;                /* MADOCA-PPP L6D iono decoder contexts (MIONO_MAX_PRN, NULL if unused) */
 } rtksvr_t;
 
@@ -220,7 +222,9 @@ int rtksvrmark(rtksvr_t* svr, const char* name, const char* comment);
  * In CLAS/PPP-RTK mode (svr->clas set) the CLAS decoder owns nav.ssr_ch[0],
  * so MADOCA-PPP SSR from a raw L6E stream (STRFMT_L6E, code 10) or from a
  * UBX/SBF L6E frame (code 15) is not applied. Other SSR sources (e.g. RTCM3
- * SSR, code 10) are applied as before.
+ * SSR, code 10) are applied as before. With correction = gal-has, bds-b2b or
+ * southpan-pvs that source's decoder owns nav.ssr_ch[0] and no code 10 / 15
+ * result is applied.
  *
  * @param[in] svr    RTK server struct
  * @param[in] index  input stream index (0..2)

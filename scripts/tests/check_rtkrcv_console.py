@@ -1019,10 +1019,11 @@ def mutation_checks(args):
             "state run after restart",
         )
         console.run("stop")
-        for path in ("saved.conf", "saved.toml"):
-            # D-11/P5: TOML contents will change; don't pin issue #342's dropped options.
-            console.expect(f"save {path}", f"options saved to {path}")
-            console.check((server.directory / path).is_file(), "save creates file")
+        console.expect("save saved.conf", "options saved to saved.conf")
+        console.check((server.directory / "saved.conf").is_file(), "save creates file")
+        # Issue #342 (interim): TOML cannot take the appended positioning
+        # options, so saveopts() reports the save as failed.
+        console.expect("save saved.toml", "options save error: saved.toml")
         saved = server.directory / "saved.conf"
         before = saved.read_bytes()
         text = overwrite(console, "save saved.conf", "saved.conf", "n")
@@ -1306,10 +1307,16 @@ def lifecycle_checks(args):
         second = server.connect()
         first.expect("stop", "rtk server stop")
         first.expect("set outstr1-type 0", "option outstr1-type changed. restart to enable it")
+        # qzs-clas is valid only in ppp-rtk / vrs-rtk, so start fails in this ppp-kine run.
         first.expect(
-            "set pos1-correction bds-b2b", "option pos1-correction changed. restart to enable it"
+            "set pos1-correction qzs-clas", "option pos1-correction changed. restart to enable it"
         )
-        first.expect("start", "error: correction source not implemented yet (correction=bds-b2b)")
+        text = first.run("start")
+        first.check(
+            text.startswith("error: invalid correction=qzs-clas for mode=ppp-kine "),
+            "start refuses a correction the mode does not take",
+            text,
+        )
         second.expect("stop", "rtk server stop")
         first.expect(
             "set pos1-correction qzs-madoca", "option pos1-correction changed. restart to enable it"

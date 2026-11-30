@@ -62,6 +62,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -897,7 +898,7 @@ static void prstream(vt_t* vt) {
                           "ftp", "http",   "ntripcas", "udpsvr", "udpcli", ""};
     const char* fmt[] = {"rtcm2", "rtcm3", "oem4",  "oem3", "ubx",  "ss2", "hemis", "skytreq",
                          "javad", "nvs",   "binex", "rt17", "sbf",  "",    "sp3",   "",
-                         "",      "",      "",      "",     "stat", "l6e", "clas"};
+                         "",      "",      "",      "",     "stat", "l6e", "clas",  "dgs"};
     const char* sol[] = {"llh", "xyz", "enu", "nmea", "stat", "-"};
     const stream_t* stream;
     const int* format;
@@ -917,8 +918,8 @@ static void prstream(vt_t* vt) {
     vt_printf(vt, "\n%s%-12s %-8s %-5s %s %10s %7s %10s %7s %-24s %s%s\n", ESC_BOLD, "Stream", "Type", "Fmt", "S",
               "In-byte", "In-bps", "Out-byte", "Out-bps", "Path", "Message", ESC_RESET);
     for (i = 0; read && i < 9; i++) {
-        vt_printf(vt, "%-12s %-8s %-5s %s %10d %7d %10d %7d %-24.24s %s\n", ch[i], type[stream[i].type],
-                  i < 3 ? fmt[format[i]] : (i < 5 || i == 8 ? sol[format[i]] : "-"),
+        vt_printf(vt, "%-12s %-8s %-5s %s %10" PRIu64 " %7d %10" PRIu64 " %7d %-24.24s %s\n", ch[i],
+                  type[stream[i].type], i < 3 ? fmt[format[i]] : (i < 5 || i == 8 ? sol[format[i]] : "-"),
                   stream[i].state < 0 ? "E" : (stream[i].state ? "C" : "-"), stream[i].inb, stream[i].inr,
                   stream[i].outb, stream[i].outr, stream[i].path, stream[i].msg);
     }

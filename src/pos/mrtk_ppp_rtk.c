@@ -187,11 +187,18 @@ static struct {
     /* consecutive FLOAT epoch counter for filter reset (floatcnt mechanism) */
     int float_count;
 
+    /* time of the last epoch with a measurement update (0: none yet) */
+    gtime_t tupd;
+
     /* consecutive position error counter for maxdiffp reset */
     int cntdiffp;
 
     /* flag: floatcnt just triggered a mass reset (suppress pbreset) */
     int floatcnt_reset;
+
+    /* last CLAS phase discontinuity indicators seen per L6 channel, satellite
+     * and frequency (CLAS_DISC_* packing; 0 = none seen yet) */
+    uint8_t discnt[SSR_CH_NUM][MAXSAT][NFREQ];
 
     int initialized;
 } prtk_ctx;
@@ -1267,7 +1274,7 @@ static int residual_test(rtk_t* rtk, const int* vflg, const double* v, const dou
  */
 static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* H, const double* v, const double* R,
                     const int n, const int m, double* xp, double* Pp, double* Qp, const int* vflg, const int flg) {
-    double *K, *v_, *Q_, *F_, *H_, *I, *F, *Q;
+    double *K, *v_, *Q_, *F_, *H_, *I, *AP, *F, *Q;
     int i, j, k, info = 0, *iv, nn[6];
 
     Q = mat(m, m);
@@ -1319,8 +1326,18 @@ static int filter2_(rtk_t* rtk, const double* x, const double* P, const double* 
     if (!(info = matinv(Q_, k))) {
         matmul("NN", n, k, k, 1.0, F_, Q_, 0.0, K); /* K=P*H*Q^-1 */
         matmul("NN", n, 1, k, 1.0, K, v_, 1.0, xp); /* xp=x+K*v */
-        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I); /* I=I-K*H' */
-        matmul("NN", n, n, n, 1.0, I, P, 0.0, Pp);  /* Pp=(I-K*H')*P */
+        matmul("NT", n, n, k, -1.0, K, H_, 1.0, I); /* A=I-K*H' */
+        AP = mat(n, n);
+        matmul("NN", n, n, n, 1.0, I, P, 0.0, AP);
+        matmul("NT", n, n, n, 1.0, AP, I, 0.0, Pp);
+        free(AP);
+        for (i = 0; i < k; i++) { /* Q_ <- R of the accepted rows, F_ <- K*R */
+            for (j = 0; j < k; j++) {
+                Q_[i + j * k] = R[iv[i] + iv[j] * m];
+            }
+        }
+        matmul("NN", n, k, k, 1.0, K, Q_, 0.0, F_);
+        matmul("NT", n, n, k, 1.0, F_, K, 1.0, Pp); /* Pp=A*P*A'+K*R*K' */
 
         /* innovation covariance Qp = K*v * (K*v)^T for adaptive noise, in the
            compacted (k) state space; filter2() scatters it back to full nx. */
@@ -1398,25 +1415,25 @@ static int filter2(rtk_t* rtk, double* x, double* P, const double* H, const doub
 
     info = filter2_(rtk, x_, P_, H_, v, R, k, m, xp_, Pp_, Qp_, vflg, flg);
 
-    /* scatter the compacted innovation covariance back into the full-nx Qp
-       store, so the adaptive process-noise update can index it by II_RTK(). */
-    if (adapt && prtk_ctx.Qp_nx != n) {
-        free(prtk_ctx.Qp);
-        prtk_ctx.Qp = zeros(n, n);
-        prtk_ctx.Qp_nx = n;
-    }
-
-    /* Only scatter on a successful update: filter2_() leaves Qp_ untouched
-       (and mat() does not zero it) when matinv() fails, so scattering it then
-       would seed the persistent Qp store with garbage. */
-    for (i = 0; i < k; i++) {
-        x[ix[i]] = xp_[i];
-        for (j = 0; j < k; j++) {
-            P[ix[i] + ix[j] * n] = Pp_[i + j * k];
+    /* Do not write back an incomplete update. */
+    if (!info) {
+        /* scatter the compacted innovation covariance back into the full-nx Qp
+           store, so the adaptive process-noise update can index it by II_RTK(). */
+        if (adapt && prtk_ctx.Qp_nx != n) {
+            free(prtk_ctx.Qp);
+            prtk_ctx.Qp = zeros(n, n);
+            prtk_ctx.Qp_nx = n;
         }
-        if (adapt && info == 0) {
+
+        for (i = 0; i < k; i++) {
+            x[ix[i]] = xp_[i];
             for (j = 0; j < k; j++) {
-                prtk_ctx.Qp[ix[i] + ix[j] * n] = Qp_[i + j * k];
+                P[ix[i] + ix[j] * n] = Pp_[i + j * k];
+            }
+            if (adapt) {
+                for (j = 0; j < k; j++) {
+                    prtk_ctx.Qp[ix[i] + ix[j] * n] = Qp_[i + j * k];
+                }
             }
         }
     }
@@ -1448,12 +1465,26 @@ enum ddres_order { FST = 1, SND, TRD };
  * channel unless a common reference satellite exists.
  *
  * Mirrors upstream check_same_fac(), which compares the facility id of the two
- * CurrentCSSR entries directly.
+ * CurrentCSSR entries. Upstream leaves the entry of a channel that failed this
+ * epoch stale, facility included; here the snapshot of such a channel is
+ * cleared (OR-semantics fetch), so it takes its last known facility instead.
+ * The zeroed facility read as a facility change, e.g. once the old pattern of
+ * a handover went silent, and re-initialized the phase bias of every satellite
+ * moving to the other channel (#390).
  *
  * @param[in] clas CLAS context
  * @return 1 if both channels report the same facility, 0 otherwise
  */
-static int check_same_fac(const clas_ctx_t* clas) { return clas->current[0].facility == clas->current[1].facility; }
+static int clas_lastfac[SSR_CH_NUM] = {-1, -1}; /* last known facility per channel */
+
+static int check_same_fac(const clas_ctx_t* clas) {
+    int ch, fac[2];
+
+    for (ch = 0; ch < 2; ch++) {
+        fac[ch] = clas->current[ch].use || clas_lastfac[ch] < 0 ? clas->current[ch].facility : clas_lastfac[ch];
+    }
+    return fac[0] == fac[1];
+}
 
 /**
  * @brief Check that a satellite yields a usable zero-difference signal.
@@ -1560,6 +1591,77 @@ static void set_init_pb(rtk_t* rtk, const nav_t* nav, const obsd_t* obs, int n, 
         rtk->ssat[isat - 1].pbreset[f] = 1;
     }
     free(bias);
+}
+
+/* return 1 if an indicator present in both prev and cur differs, and merge
+ * the indicators present in cur into prev */
+static int update_discnt(uint8_t* prev, uint8_t cur) {
+    static const int shift[2] = {CLAS_DISC_NET, CLAS_DISC_GLB};
+    int k, changed = 0;
+    uint8_t mask;
+
+    for (k = 0; k < 2; k++) {
+        if (!((cur >> shift[k]) & CLAS_DISC_VALID)) {
+            continue;
+        }
+        if (((*prev >> shift[k]) & CLAS_DISC_VALID) && (((*prev ^ cur) >> shift[k]) & 3)) {
+            changed = 1;
+        }
+        mask = (uint8_t)((CLAS_DISC_VALID | 3) << shift[k]);
+        *prev = (uint8_t)((*prev & ~mask) | (cur & mask));
+    }
+    return changed;
+}
+
+/**
+ * @brief Reset phase biases whose CLAS phase discontinuity indicator changed.
+ *
+ * CLAS advances the indicator of a signal when its phase bias steps (e.g. a
+ * re-fixed network ambiguity). The ambiguity state estimated against the old
+ * bias is then off by the step, so the satellite would be rejected as an
+ * outlier; re-initialize it instead (#393). Must run after the corrections of
+ * this epoch were applied to nav->ssr_ch[].
+ *
+ * @param[in,out] rtk  RTK control struct
+ * @param[in]     nav  Navigation data (ssr_ch[] of this epoch)
+ * @param[in]     clas CLAS context (current[] correction snapshots)
+ * @param[in]     obs  Observation data
+ * @param[in]     n    Number of observations
+ * @param[in]     nch  Number of L6 channels in use
+ */
+static void detslp_discnt(rtk_t* rtk, const nav_t* nav, const clas_ctx_t* clas, const obsd_t* obs, int n, int nch) {
+    const ssr_t* ssr;
+    int i, f, ch, sat, smode, reset, nf = NF_RTK(&rtk->opt);
+
+    for (i = 0; i < n && i < MAXOBS; i++) {
+        sat = obs[i].sat;
+        for (f = 0; f < nf && f < NFREQ; f++) {
+            for (ch = reset = 0; ch < nch; ch++) {
+                ssr = &nav->ssr_ch[ch][sat - 1];
+                if (!ssr->t0[5].time ||
+                    !(smode = clas_osr_bias_smode(&clas->current[ch], sat, obs[i].code[f], ssr->pbias))) {
+                    continue;
+                }
+                if (update_discnt(&prtk_ctx.discnt[ch][sat - 1][f], (uint8_t)ssr->discnt[smode - 1])) {
+                    trace(NULL, 2, "phase discontinuity: %s sat=%2d L%d ch=%d\n", time_str(obs[0].time, 0), sat, f + 1,
+                          ch);
+                    reset = 1;
+                }
+            }
+            if (!reset) {
+                continue;
+            }
+            if (obs[i].L[f] != 0.0 && obs[i].P[f] != 0.0 && sat_lambda(sat, f, nav) != 0.0) {
+                set_init_pb(rtk, nav, obs, n, f, sat);
+            } else {
+                /* the indicator is consumed now: clear the state so that
+                 * udbias re-initializes it once the measurement returns */
+                initx(rtk, 0.0, 0.0, IB_RTK(sat, f, &rtk->opt));
+                rtk->ssat[sat - 1].lock[f] = -rtk->opt.minlock;
+            }
+            rtk->ssat[sat - 1].slip[f] |= 1;
+        }
+    }
 }
 
 /**
@@ -1714,12 +1816,20 @@ static int ddres(rtk_t* rtk, const nav_t* nav, double* x, double** pbslip, const
                             continue;
                         }
                     } else if (samefac || h == 1) {
-                        /* refsat is taken from whichever single channel has it */
-                        if (!validobs(j, f, nf, y[0]) && !validobs(j, f, nf, y[1])) {
-                            continue;
+                        /* refsat is taken from whichever single channel has it
+                         * with a fresh clock: in real time one channel can
+                         * carry the new 5 s clock before the other (#380) */
+                        for (ch = -1, k = 0; k < SSR_CH_NUM; k++) {
+                            if (!validobs(j, f, nf, y[k])) {
+                                continue;
+                            }
+                            if (l > 1 && timediff(obs[0].time, nav->ssr_ch[k][sati - 1].t0[1]) >= 5.0) {
+                                continue;
+                            }
+                            ch = k;
+                            break;
                         }
-                        ch = validobs(j, f, nf, y[0]) ? 0 : 1;
-                        if (l > 1 && timediff(obs[0].time, nav->ssr_ch[ch][sati - 1].t0[1]) >= 5.0) {
+                        if (ch < 0) {
                             continue;
                         }
                     } else {
@@ -2490,7 +2600,6 @@ extern int ppp_rtk_nx(const prcopt_t* opt) { return NX_RTK(opt); }
 extern int ppp_rtk_na(const prcopt_t* opt) { return NR_RTK(opt); }
 
 static void check_clas_facility(nav_t* nav, const clas_ctx_t* clas, const clas_grid_t* grid, const prcopt_t* opt) {
-    static int savefacility[SSR_CH_NUM] = {-1, -1};
     int ch, nch = opt->l6mrg ? SSR_CH_NUM : 1;
 
     (void)grid;
@@ -2502,11 +2611,11 @@ static void check_clas_facility(nav_t* nav, const clas_ctx_t* clas, const clas_g
         if (!clas->current[ch].use) {
             continue;
         }
-        if (savefacility[ch] != facility) {
-            if (savefacility[ch] != -1) {
+        if (clas_lastfac[ch] != facility) {
+            if (clas_lastfac[ch] != -1) {
                 nav->filreset = 1;
             }
-            savefacility[ch] = facility;
+            clas_lastfac[ch] = facility;
         }
     }
 }
@@ -2514,6 +2623,35 @@ static void check_clas_facility(nav_t* nav, const clas_ctx_t* clas, const clas_g
 /*============================================================================
  * Public API: PPP-RTK positioning for one epoch
  *===========================================================================*/
+
+/* A running filter is carried across a short correction gap: epochs that the
+ * corrections cannot serve (no grid, no correction set, or no satellite with
+ * usable corrections, e.g. the orbit over MAXAGESSR for 1-2 s after a subframe 1
+ * lost at an L6 handover) are not an observation outage, since the carrier is
+ * still tracked and slips are caught by LLI, the GF test and the CSSR
+ * discontinuity indicator. Without the bridge, the reset of all states on a
+ * failed epoch and then maxout = 1 dropped every ambiguity, and float_count
+ * reset the filter: ~80 s of Float in RT where post-processing, which reads
+ * the next subframe ahead, kept Fix (#389). The bridge needs a measurement
+ * update within one CLAS subframe (5 s) of the current filter: every reset
+ * clears tupd, and a zero position state (rtkinit() between the forward and
+ * backward passes, which keeps prtk_ctx) disables it. The time is absolute
+ * for the backward pass. At start-up, before the first update, a failed epoch
+ * resets as upstream does (keeping those states misfixed). */
+#define CLAS_GAP_BRIDGE 5.0 /* max time since the last measurement update (s) */
+
+/* Undo this epoch's outage count for the observed carriers. */
+static void restore_outc(rtk_t* rtk, const obsd_t* obs, int n, const uint32_t (*outc0)[NFREQ]) {
+    int i, f, nf = NF_RTK(&rtk->opt);
+
+    for (i = 0; i < n && i < MAXOBS; i++) {
+        for (f = 0; f < nf && f < NFREQ; f++) {
+            if (obs[i].L[f] != 0.0) {
+                rtk->ssat[obs[i].sat - 1].outc[f] = outc0[obs[i].sat - 1][f];
+            }
+        }
+    }
+}
 
 /**
  * @brief PPP-RTK positioning for one epoch (CLAS).
@@ -2542,11 +2680,13 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     int ch, pch = 0, nch = opt->l6mrg ? SSR_CH_NUM : 1;
     int stat = (rtk->opt.mode <= PMODE_DGPS) ? SOLQ_DGPS : SOLQ_FLOAT;
     int vflg[MAXOBS * NFREQ * 4 + 1], nb, svh[SSR_CH_NUM][MAXOBS];
-    int nn, use_backup = 0;
+    int nn, use_backup = 0, refid = 0, corr_gap = 0, bridge;
+    uint32_t outc0[MAXSAT][NFREQ];
     double cpc_[SSR_CH_NUM][MAXSAT * NFREQ];
     gtime_t pt0_[SSR_CH_NUM][MAXSAT];
 
     trace(NULL, 2, "ppp_rtk_pos: time=%s nx=%d n=%d\n", time_str(obs[0].time, 0), rtk->nx, n);
+    rtk->sol.refid = 0;
     /* check CLAS context availability */
     if (!nav->clas_ctx) {
         trace(NULL, 2, "ppp_rtk_pos: no CLAS context\n");
@@ -2584,6 +2724,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         for (i = 0; i < rtk->nx; i++) {
             rtk->x[i] = 0.0;
         }
+        prtk_ctx.tupd.time = 0;
     }
 
     /* periodic filter reset: force a full state reset every opt->regularly
@@ -2601,6 +2742,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         regularly = obs[0].time;
         nav->filreset = 0;
         prtk_ctx.float_count = 0;
+        prtk_ctx.tupd.time = 0;
         free(azel);
         free(e);
         for (ch = 0; ch < nch; ch++) {
@@ -2628,6 +2770,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         }
         prtk_ctx.float_count = 0;
         prtk_ctx.floatcnt_reset = 1;
+        prtk_ctx.tupd.time = 0;
     }
 
     if (nav->filreset) {
@@ -2644,9 +2787,17 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         rtk->sol.stat = SOLQ_FLOAT;
         nav->filreset = 0;
         stat = SOLQ_FLOAT;
+        prtk_ctx.tupd.time = 0;
     }
 
     /* temporal update of states */
+    bridge = prtk_ctx.tupd.time != 0 && rtk->x[0] != 0.0 &&
+             fabs(timediff(obs[0].time, prtk_ctx.tupd)) <= CLAS_GAP_BRIDGE + DTTOL;
+    for (i = 0; i < MAXSAT; i++) {
+        for (f = 0; f < NFREQ; f++) {
+            outc0[i][f] = rtk->ssat[i].outc[f];
+        }
+    }
     udstate_ppp(rtk, obs, n, nav);
 
     /* get grid index */
@@ -2655,6 +2806,9 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     if ((nn = clas_get_grid_index(clas, pos, grid, opt->gridsel, obs[0].time)) <= 0) {
         if (!clas_backup_valid(clas, obs[0].time, opt->l6mrg)) {
             trace(NULL, 2, "ppp_rtk_pos: no valid grid\n");
+            if (bridge) {
+                restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+            }
             free(azel);
             free(e);
             for (ch = 0; ch < nch; ch++) {
@@ -2678,6 +2832,14 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         int ch, nok = 0;
         int chok[SSR_CH_NUM] = {0};
         for (ch = 0; ch < nch && !use_backup; ch++) {
+            /* a merge channel whose L6 source has gone silent is no source: its
+             * bank still answers (at obs time within the orbit age, then at the
+             * frozen l6buf time), so counting it would keep nok > 0 and block
+             * the backup bridge when the live channel loses a subframe (#443) */
+            if (opt->l6mrg && clas_l6_silent(clas, ch, obs[0].time)) {
+                trace(NULL, 3, "ppp_rtk_pos: L6 source silent ch=%d\n", ch);
+                continue;
+            }
             /* re-fetch corrections closest to observation time,
              * falling back to L6 buffer time if obs lookup fails */
             if (grid->network > 0) {
@@ -2707,6 +2869,9 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         }
         if (!use_backup && nok == 0) {
             if (!clas_backup_valid(clas, obs[0].time, opt->l6mrg)) {
+                if (bridge) {
+                    restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+                }
                 free(azel);
                 free(e);
                 for (ch = 0; ch < nch; ch++) {
@@ -2735,7 +2900,11 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
             clas_update_local(nav, &clas->current[ch], ch);
         }
         check_clas_facility(nav, clas, grid, opt);
+        refid = clas_nmea_refid(clas, nch);
     }
+
+    /* phase bias steps signalled by CLAS */
+    detslp_discnt(rtk, nav, clas, obs, n, nch);
 
     trace(NULL, 4, "x(0)=\n");
     tracemat(NULL, 4, rtk->x, 1, NR_RTK(opt), 13, 4);
@@ -2805,6 +2974,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
             if (!nvsum) {
                 trace(NULL, 2, "rover initial position error\n");
                 stat = SOLQ_NONE;
+                corr_gap = bridge;
                 break;
             }
             /* DD residuals and partial derivatives */
@@ -2892,6 +3062,9 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         }
     }
 
+    if (corr_gap) {
+        restore_outc(rtk, obs, n, (const uint32_t (*)[NFREQ])outc0);
+    }
     if (stat != SOLQ_NONE) {
         /* update state and covariance matrix */
         matcpy(rtk->x, xp, rtk->nx, 1);
@@ -2952,6 +3125,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
         if (nb <= 1 && rtk->opt.posopt[6]) {
             int isat[MAXOBS], exsat = 0, sati, nf2 = NF_RTK(&rtk->opt);
             double el[MAXOBS], ratio = 0.0;
+            uint8_t vsat0[NFREQ];
             elsort(rtk, obs, isat, el, n);
             for (l = 0; l < rtk->opt.armaxdelsat; l++) {
                 ratio = 0.0;
@@ -2971,6 +3145,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
                     }
                     /* temporarily exclude this satellite */
                     for (f = 0; f < nf2; f++) {
+                        vsat0[f] = rtk->ssat[sati - 1].vsat[f];
                         rtk->ssat[sati - 1].vsat[f] = 0;
                     }
                     pdop = calpdop(rtk, H, azel, vflg, obs, rtk->opt.elmaskar, n, nv);
@@ -2980,9 +3155,10 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
                               rtk->sol.ratio);
                         break;
                     } else {
-                        /* restore satellite and track best ratio */
+                        /* restore the satellite as it was before the trial: a
+                         * frequency invalid before must stay invalid (#413) */
                         for (f = 0; f < nf2; f++) {
-                            rtk->ssat[sati - 1].vsat[f] = 1;
+                            rtk->ssat[sati - 1].vsat[f] = vsat0[f];
                         }
                         if (ratio < rtk->sol.ratio) {
                             exsat = sati;
@@ -3131,10 +3307,14 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
 
     if (stat != SOLQ_NONE) {
         rtk->sol.stat = stat;
+        rtk->sol.refid = (uint16_t)refid;
     } else {
         rtk->sol.stat = SOLQ_SINGLE;
     }
 
+    if (stat != SOLQ_NONE) {
+        prtk_ctx.tupd = obs[0].time;
+    }
     /* update consecutive FLOAT counter for filter reset */
     if (stat == SOLQ_FIX) {
         prtk_ctx.float_count = 0;
@@ -3143,7 +3323,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
     }
 
     /* reset states on failure */
-    if (stat == SOLQ_NONE) {
+    if (stat == SOLQ_NONE && !corr_gap) {
         if (rtk->opt.dynamics) {
             for (i = 0; i < rtk->nx; i++) {
                 rtk->x[i] = 0.0;
@@ -3153,6 +3333,7 @@ extern void ppp_rtk_pos(rtk_t* rtk, const obsd_t* obs, int n, nav_t* nav) {
                 rtk->x[i] = 0.0;
             }
         }
+        prtk_ctx.tupd.time = 0;
     }
 
     /* save persistent zdres state */

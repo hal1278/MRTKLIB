@@ -351,7 +351,7 @@ static void notice_checks(char* config) {
     set_option(cmd, "misc-stopcmd", "");
     for (level = 1; level <= 2; level++) {
         CHECK(rcvcmd_set_log_level(cmd, level), "set correction test log level");
-        set_option(cmd, "pos1-correction", "bds-b2b");
+        set_option(cmd, "pos1-correction", "qzs-clas");
         last = rcvcmd_last_seq(cmd);
         result = rcvcmd_start(cmd, &output);
         CHECK(result.kind == RCVCMD_START_FAILED && count_logs(cmd, last, "start error:") == 1,
@@ -794,7 +794,7 @@ static void overwrite_checks(char* config) {
     rcvcmd_start(cmd, &callbacks);
     CHECK(probe.count == 1 && !strcmp(probe.seen[0], long_path), "a name that could overflow is not resolved");
     set_option(cmd, "outstr1-path", "out_%Y%m%d.pos::S=1");
-    set_option(cmd, "pos1-correction", "bds-b2b");
+    set_option(cmd, "pos1-correction", "qzs-clas");
     rcvcmd_start(cmd, &callbacks);
     rcvcmd_get_lifecycle(cmd, &lifecycle);
     CHECK(lifecycle.last_error == RCVCMD_START_ERROR_CORRECTION && !lifecycle.paths[0],
@@ -920,7 +920,7 @@ int main(int argc, char** argv) {
     result = rcvcmd_stop(cmd, &io);
     CHECK(result.kind == RCVCMD_SUCCESS && result.seq == 8 && read_all(cmd) == 8, "second stop publishes nothing");
 
-    set_option(cmd, "pos1-correction", "bds-b2b");
+    set_option(cmd, "pos1-correction", "qzs-clas");
     result = rcvcmd_start(cmd, &io);
     CHECK(result.kind == RCVCMD_START_FAILED && result.seq == 9, "failed start returns claim seq");
     CHECK(read_all(cmd) == 11, "failed start publishes two states and a layer log");

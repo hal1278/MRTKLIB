@@ -47,6 +47,8 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("pos1-sateph", "positioning", "satellite_ephemeris", "enum"),
     ("pos1-navsys", "positioning", "systems", "navsys"),
     ("pos1-exclsats", "positioning", "excluded_sats", "strlist"),
+    ("pos2-bds2prn", "positioning", "bds2_sats", "siglist"),
+    ("pos2-bdsgeo", "positioning", "bds_geo_sats", "siglist"),
     ("pos1-signals", "positioning", "signals", "siglist"),
     ("pos1-robust", "positioning", "robust", "enum"),
     ("pos1-robustk0", "positioning", "robust_k0", "float"),
@@ -86,6 +88,7 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("pos2-gloarmode", "ambiguity_resolution", "glonass_ar", "enum"),
     ("pos2-bdsarmode", "ambiguity_resolution", "bds_ar", "bool"),
     ("pos2-qzsarmode", "ambiguity_resolution", "qzs_ar", "bool"),
+    ("pos2-bds3igso", "ambiguity_resolution", "bds3_igso_sats", "siglist"),
     ("pos2-arsys", "ambiguity_resolution", "systems", "int"),
     # ── ambiguity_resolution.thresholds ──────────────────────────────────────
     ("pos2-arthres", "ambiguity_resolution.thresholds", "ratio", "float"),
@@ -114,6 +117,8 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("pos2-varholdamb", "ambiguity_resolution.hold", "variance", "float"),
     # ── rejection ────────────────────────────────────────────────────────────
     ("pos2-rejionno", "rejection", "innovation", "float"),
+    ("pos2-rejphase", "rejection", "innovation", "float"),  # alias (demo5)
+    ("pos2-rejcode", "rejection", "code_innovation", "float"),
     ("pos2-rejionno1", "rejection", "l1_l2_residual", "float"),
     ("pos2-rejionno2", "rejection", "dispersive", "float"),
     ("pos2-rejionno3", "rejection", "non_dispersive", "float"),
@@ -133,6 +138,7 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("stats-eratio1", "kalman_filter.measurement_error", "code_phase_ratio_L1", "float"),
     ("stats-eratio2", "kalman_filter.measurement_error", "code_phase_ratio_L2", "float"),
     ("stats-eratio3", "kalman_filter.measurement_error", "code_phase_ratio_L5", "float"),
+    ("stats-semicodeless", "kalman_filter.measurement_error", "semicodeless_code_factor", "float"),
     ("stats-errphase", "kalman_filter.measurement_error", "phase", "float"),
     ("stats-errphaseel", "kalman_filter.measurement_error", "phase_elevation", "float"),
     ("stats-errphasebl", "kalman_filter.measurement_error", "phase_baseline", "float"),
@@ -234,6 +240,7 @@ MAPPING: list[tuple[str, str, str, str]] = [
     ("out-solstatic", "output", "static_solution", "enum"),
     ("out-nmeaintv1", "output", "nmea_interval_1", "float"),
     ("out-nmeaintv2", "output", "nmea_interval_2", "float"),
+    ("out-clasrefid", "output", "clas_nmea_source_id", "bool"),
     ("out-outstat", "output", "solution_status", "enum"),
     # ── files ────────────────────────────────────────────────────────────────
     ("file-satantfile", "files", "satellite_atx", "str"),
@@ -291,7 +298,7 @@ ENUM_DEFS: dict[str, dict[int, str]] = {}
 _ENUM_STRINGS = {
     "MODOPT": "0:single,1:dgps,2:kinematic,3:static,4:movingbase,5:fixed,6:ppp-kine,7:ppp-static,8:ppp-fixed,9:ppp-rtk,10:ssr2osr,11:ssr2osr-fixed,12:vrs-rtk",
     "FRQOPT": "1:l1,2:l1+2,3:l1+2+3,4:l1+2+3+4,5:l1+2+3+4+5",
-    "FRQOPT2": "1:l1,2:l1+l2,3:l1+l5,4:l1+l2+l5,5:l1+l5(l2)",
+    "FRQOPT2": "0:auto,1:l1,2:l1+l2,3:l1+l5,4:l1+l2+l5,5:l1+l5(l2)",
     "TYPOPT": "0:forward,1:backward,2:combined",
     "IONOPT": "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc,9:est-adaptive",
     "TRPOPT": "0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad",

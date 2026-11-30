@@ -1,6 +1,10 @@
 /*------------------------------------------------------------------------------
  * t_toml.c : unit test for the TOML loader deprecation aliases and unknown-key
- *            detection (#286).
+ *            detection (#286), the TOML saveopts() append error (#342), and
+ *            the BeiDou PRN-reassignment lists and their presence flag (#401),
+ *            and the enum options that share a value list (geoid_model), and
+ *            the RTK code innovation threshold: unset vs explicit 0 (#563), and
+ *            the hold variance default (#564).
  *
  * Uses explicit failure returns (not assert) so the checks run even in
  * NDEBUG builds where assert() is a no-op (see #277).
@@ -14,6 +18,26 @@
 
 #define FIXTURE "t_toml_fixture.toml"
 #define CAPTURE "t_toml_stderr.txt"
+#define SAVED "t_toml_saved.toml"
+#define FIXTURE_BDS "t_toml_fixture_bds.toml"
+#define FIXTURE_INNO "t_toml_fixture_inno.toml"
+#define FIXTURE_INNO_CONF "t_toml_fixture_inno.conf"
+
+/* Load a [rejection] TOML body and return the resulting options. */
+static prcopt_t load_rejection(const char* body) {
+    prcopt_t prcopt;
+    solopt_t solopt;
+    filopt_t filopt;
+    FILE* fp = fopen(FIXTURE_INNO, "w");
+    if (fp) {
+        fprintf(fp, "[rejection]\n%s", body);
+        fclose(fp);
+    }
+    resetsysopts();
+    loadopts_toml(FIXTURE_INNO, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    return prcopt;
+}
 
 static int fail = 0;
 
@@ -49,6 +73,7 @@ int main(void) {
     solopt_t solopt;
     filopt_t filopt;
     FILE* fp;
+    int i;
 
     /* fixture: deprecated aliases that must apply, one deprecated key shadowed
      * by its new location (new must win), one typo (unknown), and the special
@@ -74,6 +99,12 @@ int main(void) {
             "elevaton_mask = 15.0\n" /* typo -> unknown key */
             "systems = [\"GPS\", \"GAL\"]\n"
             "excluded_sats = [\"G05\"]\n"
+            "bds2_sats = [\"C09\", \"C10\"]\n"
+            "bds_geo_sats = \"C59-C62\"\n"
+            "[output]\n"
+            "geoid_model = \"egm96\"\n"
+            "[ambiguity_resolution]\n"
+            "bds3_igso_sats = [\"C38-C40\"]\n"
             "[positioning.corrections]\n"
             "snr_fixed = 45\n");
     fclose(fp);
@@ -102,6 +133,13 @@ int main(void) {
     expect(satid2no("G05") > 0 && prcopt.exsats[satid2no("G05") - 1] == 1,
            "excluded_sats string list marks the satellite excluded");
     expect(prcopt.posopt[11] == 45, "snr_fixed integer parses into posopt[11]");
+    expect(!strcmp(prcopt.bds2prn, "C09,C10") && prcopt.bds2prn_set,
+           "bds2_sats string list joins into bds2prn and marks it set");
+    expect(!strcmp(prcopt.bds3igso, "C38-C40"), "bds3_igso_sats string list joins into bds3igso");
+    expect(!strcmp(prcopt.bdsgeo, "C59-C62"), "bds_geo_sats string parses into bdsgeo");
+    /* out-geoid read the B2b GEO list as its value list after v0.7.16 redefined
+     * GEOOPT, so every geoid_model value was rejected. */
+    expect(solopt.geoid == 1, "geoid_model = \"egm96\" sets solopt.geoid=1");
 
     /* Warnings emitted. */
     expect(capture_contains("[receiver].phase_shift is deprecated; move it to"),
@@ -117,10 +155,13 @@ int main(void) {
     expect(capture_contains("unknown key [positioning].elevaton_mask"), "unknown-key warning for typo");
     expect(capture_contains("invalid value for receiver.iono_correction"),
            "invalid-value warning for a deprecated key with a bad value");
+    expect(!capture_contains("invalid value for output.geoid_model"), "geoid_model = \"egm96\" is a valid value");
     /* The specially-handled string-list keys must not trip the unknown-key sweep. */
     expect(capture_count("unknown key [positioning].systems") == 0 &&
-               capture_count("unknown key [positioning].excluded_sats") == 0,
-           "systems / excluded_sats are not flagged as unknown keys");
+               capture_count("unknown key [positioning].excluded_sats") == 0 &&
+               capture_count("unknown key [positioning].bds2_sats") == 0 &&
+               capture_count("unknown key [ambiguity_resolution].bds3_igso_sats") == 0,
+           "systems / excluded_sats / bds2_sats / bds3_igso_sats are not flagged as unknown keys");
 
     /* rtkrcv loads the same file twice per logical load (rcvopts, then
      * sysopts); the unknown-key sweep must not run again for an unchanged
@@ -130,7 +171,148 @@ int main(void) {
     expect(capture_count("unknown key [positioning].elevaton_mask") == 1,
            "unknown-key sweep runs once for an unchanged file loaded twice");
 
+    /* saveopts(): TOML has no append mode. A request must fail, not report
+     * success with nothing written (#342: rtkrcv "save x.toml" lost every
+     * positioning option). Overwrite mode still works. */
+    expect(saveopts(SAVED, "w", NULL, sysopts) == 1, "saveopts .toml overwrite succeeds");
+    expect(saveopts(SAVED, "a", NULL, sysopts) == 0, "saveopts .toml append reports an error");
+
+    /* The saved file (bds2_sats written as a string) reloads to the same list. */
+    resetsysopts();
+    loadopts_toml(SAVED, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(!strcmp(prcopt.bds2prn, "C09,C10") && prcopt.bds2prn_set && !strcmp(prcopt.bds3igso, "C38-C40"),
+           "saved bds2_sats / bds3_igso_sats reload unchanged");
+
+    /* bds2_sats absent: not set, so mrtk post / run warn (#401). */
+    fp = fopen(FIXTURE_BDS, "w");
+    if (!fp) {
+        printf("FAIL: cannot write fixture\n");
+        return 1;
+    }
+    fprintf(fp, "[positioning]\nsystems = [\"GPS\", \"BDS\"]\n");
+    fclose(fp);
+    resetsysopts();
+    loadopts_toml(FIXTURE_BDS, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(prcopt.bds2prn[0] == '\0' && !prcopt.bds2prn_set, "absent bds2_sats leaves bds2prn empty and unset");
+    set_bdsopt(&prcopt, 1);
+    fflush(stderr);
+    expect(capture_count("bds2_sats is not set") == 1, "BeiDou enabled + absent bds2_sats warns");
+
+    /* bds2_sats = []: explicit "no BDS-2", which counts as set. */
+    fp = fopen(FIXTURE_BDS, "w");
+    if (!fp) {
+        printf("FAIL: cannot write fixture\n");
+        return 1;
+    }
+    fprintf(fp, "[positioning]\nsystems = [\"GPS\", \"BDS\"]\nbds2_sats = []\n");
+    fclose(fp);
+    resetsysopts();
+    loadopts_toml(FIXTURE_BDS, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(prcopt.bds2prn[0] == '\0' && prcopt.bds2prn_set, "bds2_sats = [] leaves bds2prn empty but set");
+    set_bdsopt(&prcopt, 1);
+    fflush(stderr);
+    expect(capture_count("bds2_sats is not set") == 1, "bds2_sats = [] silences the warning");
+    strcpy(prcopt.bds2prn, "X09");
+    strcpy(prcopt.bds3igso, "C06-C99");
+    expect(set_bdsopt(&prcopt, 1) == 0, "set_bdsopt reports an invalid list");
+    fflush(stderr);
+    expect(capture_contains("invalid [positioning] bds2_sats = \"X09\"") &&
+               capture_contains("invalid [ambiguity_resolution] bds3_igso_sats = \"C06-C99\"; C06-C08 used"),
+           "invalid bds2_sats / bds3_igso_sats warn and fall back");
+    set_bdsopt(&prcopt_default, 0);
+
+    /* setsysopts() -> getsysopts() round trip keeps the flag (cssr2rtcm3, ssr2obs). */
+    setsysopts(&prcopt, NULL, NULL);
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(prcopt.bds2prn_set, "setsysopts/getsysopts keeps bds2prn_set");
+    resetsysopts();
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(!prcopt.bds2prn_set, "resetsysopts clears bds2prn_set");
+
+    /* Lists longer than the 256-byte prcopt_t fields are rejected, not copied
+     * past the field (string and array forms; the loader accepts 2047 bytes). */
+    fp = fopen(FIXTURE_BDS, "w");
+    if (!fp) {
+        printf("FAIL: cannot write fixture\n");
+        return 1;
+    }
+    fprintf(fp, "[positioning]\nsystems = [\"GPS\", \"BDS\"]\nbds2_sats = \"C09");
+    for (i = 0; i < 100; i++) fprintf(fp, ",C10");
+    fprintf(fp, "\"\n[ambiguity_resolution]\nbds3_igso_sats = [\"C06\"");
+    for (i = 0; i < 100; i++) fprintf(fp, ", \"C07\"");
+    fprintf(fp, "]\n");
+    fclose(fp);
+    resetsysopts();
+    loadopts_toml(FIXTURE_BDS, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    fflush(stderr);
+    expect(prcopt.bds2prn[0] == '\0' && !prcopt.bds2prn_set && prcopt.bds3igso[0] == '\0',
+           "oversized bds2_sats / bds3_igso_sats are rejected and leave the defaults");
+    expect(capture_contains("invalid value for positioning.bds2_sats") &&
+               capture_contains("invalid value for ambiguity_resolution.bds3_igso_sats"),
+           "oversized bds2_sats / bds3_igso_sats are reported as invalid");
+    resetsysopts();
+
+    /* #563: code_innovation unset (inherit innovation) vs explicit 0 (off). */
+    prcopt = load_rejection("innovation = 1.0\n");
+    expect(prcopt.maxinno == 1.0 && prcopt.maxinno_code < 0.0, "code_innovation unset stays < 0 (inherits innovation)");
+    prcopt = load_rejection("innovation = 1.0\ncode_innovation = 0.0\n");
+    expect(prcopt.maxinno == 1.0 && prcopt.maxinno_code == 0.0, "code_innovation = 0 is kept as 0 (code test off)");
+    prcopt = load_rejection("innovation = 1.0\ncode_innovation = 10.0\n");
+    expect(prcopt.maxinno_code == 10.0, "code_innovation = 10 is applied");
+
+    /* legacy .conf: demo5 names pos2-rejphase / pos2-rejcode, explicit 0 kept */
+    fp = fopen(FIXTURE_INNO_CONF, "w");
+    if (fp) {
+        fprintf(fp, "pos2-rejionno =30\npos2-rejphase =1\npos2-rejcode =0\n");
+        fclose(fp);
+    }
+    resetsysopts();
+    loadopts(FIXTURE_INNO_CONF, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(prcopt.maxinno == 1.0 && prcopt.maxinno_code == 0.0,
+           ".conf pos2-rejphase sets the phase threshold, pos2-rejcode = 0 is kept");
+    /* pos2-rejphase is read only: a saved .conf must not carry a second copy of the
+       phase threshold that would override an edited pos2-rejionno on reload */
+    saveopts(FIXTURE_INNO_CONF, "w", NULL, sysopts);
+    {
+        char line[512];
+        int rejphase = 0, rejcode = 0;
+        fp = fopen(FIXTURE_INNO_CONF, "r");
+        while (fp && fgets(line, sizeof(line), fp)) {
+            rejphase |= strncmp(line, "pos2-rejphase", 13) == 0;
+            rejcode |= strncmp(line, "pos2-rejcode", 12) == 0;
+        }
+        if (fp) {
+            fclose(fp);
+        }
+        expect(!rejphase && rejcode, "saved .conf has pos2-rejcode and no pos2-rejphase");
+    }
+    resetsysopts();
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(prcopt.maxinno_code < 0.0, "default code threshold is unset");
+
+    /* #564: hold variance defaults to 0.001 (RTK's former fixed value); an explicit 0
+       is kept (RTK and VRS use the value as given) */
+    expect(prcopt.varholdamb == 0.001, "default hold variance is 0.001");
+    fp = fopen(FIXTURE_INNO, "w");
+    if (fp) {
+        fprintf(fp, "[ambiguity_resolution.hold]\nvariance = 0.0\n");
+        fclose(fp);
+    }
+    resetsysopts();
+    loadopts_toml(FIXTURE_INNO, sysopts);
+    getsysopts(&prcopt, &solopt, &filopt);
+    expect(prcopt.varholdamb == 0.0, "hold variance = 0 is kept");
+
     remove(FIXTURE);
     remove(CAPTURE);
+    remove(SAVED);
+    remove(FIXTURE_BDS);
+    remove(FIXTURE_INNO);
+    remove(FIXTURE_INNO_CONF);
     return fail;
 }
