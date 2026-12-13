@@ -84,13 +84,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: ruff format --check .
 
-  # Guards against the config reference drifting from its generator: fails when
-  # the committed docs/reference/config-options.md no longer matches a fresh
-  # generator run — regenerate and commit the result to fix it. Note the
-  # generator renders from its own tables (scripts/tools/conf2toml.py MAPPING +
-  # scripts/docs/gen_config_ref.py _OPTION_META); it does not read the C
-  # loader's table (src/core/mrtk_toml.c), so a key added there but missing
-  # from MAPPING is not caught by this gate and must be kept in sync by hand.
+  # Check the C tables and the reference against the same definitions the
+  # converter reads, without building the library.
   config-ref:
     runs-on: ubuntu-latest
     steps:
@@ -100,6 +95,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Check generated configuration tables
+        run: python scripts/tools/gen_config.py --check
+
+      - name: Test configuration checks and conversion
+        run: python scripts/tests/check_config_options.py
 
       - name: Regenerate config reference
         run: python scripts/docs/gen_config_ref.py > docs/reference/config-options.md

@@ -1,0 +1,1796 @@
+# Source for the C TOML tables, enum labels, .conf converter and option reference.
+# Regenerate C with python scripts/tools/gen_config.py. Python reads this file directly.
+# Option order controls TOML output. The first label for an enum ID is used for output.
+# type describes the TOML value. reference_type and convert preserve existing
+# differences in the reference and .conf converter. enum names are local to each table,
+# and c_key selects the scalar path used by the C reader and writer.
+
+# These bindings have no TOML path. Adding them to the map would restore retired keys.
+legacy_only = [
+  "file-elmaskfile",
+  "file-geexefile",
+  "file-solstatfile",
+  "pos2-arthres2",
+  "pos2-arthres3",
+  "pos2-arthres4",
+  "pos2-bds2bias",
+  "pos2-sattmode",
+  "pos2-syncsol",
+]
+
+[enum.sysopts]
+SWTOPT = "0:off,1:on"
+ISBOPT = "0:off,1:table,1:on"
+SEEDOPT = "0:off,1:cn0+tdcp,2:cn0+tdcp+robust"
+MODOPT = "0:single,1:dgps,2:kinematic,3:static,4:movingbase,5:fixed,6:ppp-kine,7:ppp-static,8:ppp-fixed,9:ppp-rtk,10:ssr2osr,11:ssr2osr-fixed,12:vrs-rtk"
+FRQOPT = "1:l1,2:l1+2,2:l1+l2,3:l1+2+3,3:l1+l2+l5,4:l1+2+3+4,4:l1+l2+l5+l6,5:l1+2+3+4+5,5:l1+l2+l5+l6+l7"
+FRQOPT2 = "0:auto,1:l1,2:l1+l2,3:l1+l5,4:l1+l2+l5,5:l1+l5(l2)"
+TYPOPT = "0:forward,1:backward,2:combined"
+IONOPT = "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc,9:est-adaptive"
+TRPOPT = "0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad"
+EPHOPT = "0:brdc,1:precise,2:brdc+sbas,3:brdc+ssrapc,4:brdc+ssrcom"
+ROBOPT = "0:off,1:igg3"
+GAROPT = "0:off,1:on"
+SOLOPT = "0:llh,1:xyz,2:enu,3:nmea"
+TSYOPT = "0:gpst,1:utc,2:jst"
+TFTOPT = "0:tow,1:hms"
+DFTOPT = "0:deg,1:dms"
+HGTOPT = "0:ellipsoidal,1:geodetic"
+GEOOPT = "0:internal,1:egm96,2:egm08_2.5,3:egm08_1,4:gsi2000"
+STAOPT = "0:all,1:single"
+STSOPT = "0:off,1:state,2:residual"
+ARMOPT = "0:off,1:continuous,2:instantaneous,3:fix-and-hold"
+POSOPT = "0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm,6:raw"
+TIDEOPT = "0:off,1:on,2:otl,3:solid+otl-clasgrid+pole"
+PHWOPT = "0:off,1:on,2:precise"
+SIGOPT1 = "0:L1/L2,1:L1/L5,2:L1/L2/L5"
+SIGOPT2 = "0:L1/L5,1:L1/L2,2:L1/L5/L2"
+SIGOPT3 = "0:E1/E5a,1:E1/E5b,2:E1/E6,3:E1/E5a/E5b/E6,4:E1/E5a/E6/E5b"
+SIGOPT4 = "0:B1I/B3I,1:B1I/B2I,2:B1I/B3I/B2I"
+SIGOPT5 = "0:B1I/B3I,1:B1I/B2a,2:B1I/B3I/B2a"
+COMOPT = "0:off,1:ssr,2:meas"
+ARALPHAOPT = "0:0.1%,1:0.5%,2:1%,3:5%,4:10%,5:20%"
+PSHFTOPT = "0:off,1:table"
+DOPOPT = "0:zd,1:sd"
+CORROPT = "-1:auto,0:none,1:igs,2:igs-rts,3:qzs-madoca,4:gal-has,5:bds-b2b,6:qzs-clas,7:southpan-pvs"
+
+[enum.rcvopts]
+TIMOPT = "0:gpst,1:utc,2:jst,3:tow"
+CONOPT = "0:dms,1:deg,2:xyz,3:enu,4:pyl"
+ISTOPT = "0:off,1:serial,2:file,3:tcpsvr,4:tcpcli,6:ntripcli,7:ftp,8:http,10:udpsvr,11:udpcli"
+OSTOPT = "0:off,1:serial,2:file,3:tcpsvr,4:tcpcli,5:ntripsvr,9:ntripcas,10:udpsvr,11:udpcli"
+FMTOPT = "0:rtcm2,1:rtcm3,2:oem4,3:oem3,4:ubx,5:ss2,6:hemis,7:skytraq,8:javad,9:nvs,10:binex,11:rt17,12:sbf,14:sp3,20:stat,21:l6e,22:clas,23:dgs,24:qgc"
+NMEOPT = "0:off,1:latlon,2:single"
+SOLOPT = "0:llh,1:xyz,2:enu,3:nmea,4:stat"
+MSGOPT = "0:all,1:rover,2:base,3:corr"
+
+# Alternate .conf names share the target TOML path.
+[legacy_alias]
+pos2-rejphase = "pos2-rejionno"
+stats-prndcb = "stats-prnifb"
+
+# The C loader accepts these paths with a warning. New paths take precedence.
+[deprecated]
+"receiver.phase_shift" = "pos2-phasshft"
+"receiver.isb" = "pos2-isb"
+"receiver.reference_type" = "pos2-rectype"
+"receiver.iono_correction" = "pos2-ionocorr"
+"receiver.ignore_chi_error" = "pos2-ign_chierr"
+"receiver.ppp_sat_clock_bias" = "pos2-pppsatcb"
+"receiver.ppp_sat_phase_bias" = "pos2-pppsatpb"
+"receiver.max_bias_dt" = "pos2-maxbiasdt"
+"receiver.uncorr_bias" = "pos2-uncorrbias"
+"receiver.max_age" = "pos2-maxage"
+"receiver.baseline_length" = "pos2-baselen"
+"receiver.baseline_sigma" = "pos2-basesig"
+"server.max_obs_loss" = "misc-maxobsloss"
+"server.float_count" = "misc-floatcnt"
+"server.l6_margin" = "misc-l6mrg"
+"server.regularly" = "misc-regularly"
+"server.ppp_option" = "misc-pppopt"
+"server.time_interpolation" = "misc-timeinterp"
+"server.rinex_option_1" = "misc-rnxopt1"
+"server.rinex_option_2" = "misc-rnxopt2"
+"server.rtcm_option" = "misc-rtcmopt"
+"server.sbas_satellite" = "misc-sbasatsel"
+"adaptive_filter.enabled" = "pos2-prnadpt"
+"adaptive_filter.iono_forgetting" = "pos2-forgetion"
+"adaptive_filter.iono_gain" = "pos2-afgainion"
+"adaptive_filter.pva_forgetting" = "pos2-forgetpva"
+"adaptive_filter.pva_gain" = "pos2-afgainpva"
+
+# The stream reference shows one row per field across all streams.
+[stream_description]
+type = "Stream type: `serial` · `file` · `tcpsvr` · `tcpcli` · `ntrip` · `off`"
+path = "Stream path (serial device, file path, or URL)"
+format = "Data format: `rtcm3` · `ubx` · `sbf` · `binex` · `rinex` · `clas` · `l6e` · `dgs` · `qgc`"
+nmeareq = "Send NMEA position request to stream"
+nmealat = "NMEA request latitude (degrees)"
+nmealon = "NMEA request longitude (degrees)"
+nmeahgt = "NMEA request height (m)"
+
+[option.pos1-posmode]
+path = "positioning.mode"
+type = "enum"
+enum = "MODOPT"
+modes = "All"
+description = "Positioning mode selector."
+
+[option.pos1-correction]
+path = "positioning.correction"
+type = "enum"
+enum = "CORROPT"
+annotated = true
+convert = "str"
+modes = "PPP, PPP-RTK, VRS"
+description = """Correction source (lowercase; parsing is case-sensitive). Decouples the augmentation source from `mode`. \
+  `none` · `igs` (precise SP3/CLK files) · `igs-rts` (real-time RTCM-SSR / IGS-SSR MT4076; float PPP) · \
+  `qzs-madoca` · `qzs-clas` · `gal-has` · `bds-b2b` · `southpan-pvs` (SouthPAN PVS, DFMC L5 MT32 of PRN \
+  122; float PPP on GPS L1/L5 + Galileo E1/E5a, no ambiguity resolution). Optional: when omitted it is \
+  inferred from `mode` + `satellite_ephemeris` for backward compatibility. **`igs-rts` is never inferred \
+  and must be set explicitly** (it shares `satellite_ephemeris = \"brdc+ssrapc\"` with `qzs-madoca`); it \
+  requires `satellite_ephemeris = \"brdc+ssrapc\"` or `\"brdc+ssrcom\"`, as do `gal-has`, `bds-b2b` and \
+  `southpan-pvs`. See [Positioning Configuration Model](../design/configuration.md). **Note:** `igs` \
+  enables conventional IGS-products float PPP for both geodetic receivers (e.g. GPS L1+L2, Galileo E1+E5a) \
+  and receivers that provide the 2nd frequency only as Galileo **E5b** / BeiDou **B2I** (no E5a/B3I, e.g. \
+  u-blox F9P) — the iono-free pair is selected from the available observations (fixed in v0.6.7, see \
+  [#135](https://github.com/h-shiono/MRTKLIB/issues/135))."""
+
+[option.pos1-frequency]
+path = "positioning.frequency"
+type = "enum"
+enum = "FRQOPT"
+modes = "All"
+description = "Number of carrier frequencies to use. CLAS PPP-RTK requires `l1+2` (nf=2)."
+
+[option.pos1-soltype]
+path = "positioning.solution_type"
+type = "enum"
+enum = "TYPOPT"
+modes = "PP"
+description = "Filter direction for post-processing."
+
+[option.pos1-elmask]
+path = "positioning.elevation_mask"
+type = "float"
+unit = "deg"
+modes = "All"
+description = "Minimum satellite elevation angle (degrees). Satellites below this are excluded."
+
+[option.pos1-dynamics]
+path = "positioning.dynamics"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Enable receiver dynamics model (velocity/acceleration state estimation)."
+
+[option.pos1-sateph]
+path = "positioning.satellite_ephemeris"
+type = "enum"
+enum = "EPHOPT"
+modes = "All"
+description = "Satellite ephemeris source. SSR modes (`brdc+ssrapc`, `brdc+ssrcom`) are used for PPP and PPP-RTK."
+
+[option.pos1-navsys]
+path = "positioning.systems"
+type = "navsys"
+c_key = "constellations"
+modes = "All"
+description = """GNSS constellations to use. Accepts a human-readable string list like `[\"GPS\", \"Galileo\"]`. The \
+  low-level `constellations` key (integer/string bitmask, legacy `pos1-navsys` form) is also accepted for \
+  backward compatibility; `systems` supersedes it when both are present."""
+
+[option.pos1-exclsats]
+path = "positioning.excluded_sats"
+type = "strlist"
+modes = "All"
+description = """Satellites to exclude, as a PRN list (e.g. `[\"G01\", \"G02\"]`). Prefix a PRN with `+` to force \
+  inclusion instead, overriding the health and URA checks (a satellite with no ephemeris is still \
+  dropped). The legacy space-separated string form (`\"G01 G02\"`) is also accepted."""
+
+[option.pos2-bds2prn]
+path = "positioning.bds2_sats"
+type = "siglist"
+modes = "All"
+description = """BeiDou satellites in PRN 1-18 that are **BDS-2** (e.g. `[\"C09\", \"C10\"]`; ranges such as \
+  `\"C01-C18\"` are accepted). Since the BeiDou PRN reassignment of 2026-04-10 to 04-21, BDS-3 satellites \
+  also use PRN 1-18, so the generation can no longer be inferred from the PRN. An unlisted PRN 1-18 is \
+  treated as BDS-3; PRN 19 and above are always BDS-3. Default: no BDS-2 (as MADOCALIB 2.2). When BeiDou \
+  is enabled and this key is absent, `mrtk post` and `mrtk run` print a warning; set `[]` explicitly to \
+  silence it. Use `[\"C09\", \"C10\"]` for data after 2026-04-21 and `[\"C01-C18\"]` for data before \
+  2026-04-10. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md)."""
+
+[option.pos2-bdsgeo]
+path = "positioning.bds_geo_sats"
+type = "siglist"
+modes = "PPP"
+description = """BeiDou-3 GEO satellites, the PPP-B2b transmitters (`correction = \"bds-b2b\"`). Only B2b-I frames from \
+  these PRNs are decoded as PPP-B2b; the IGSO/MEO B2b-I signal carries B-CNAV3 navigation frames that pass \
+  the same CRC. Default (empty or absent): `C01-C04`, the GEO PRNs since 2026-04-21. Use `[\"C59-C62\"]` \
+  for data before 2026-04-17. See [BeiDou PRN Reassignment](../guide/beidou-prn-reassignment.md)."""
+
+[option.pos1-signals]
+path = "positioning.signals"
+type = "siglist"
+modes = "All"
+description = """Explicit RINEX3-style signal code list (`{sys}{freq}{attr}`, e.g. `[\"G1C\", \"G2W\", \"R1C\", \"R2C\", \
+  \"E1C\", \"E7Q\", \"J1C\", \"J2L\"]`). When set it is the **authoritative** signal selection: it \
+  overrides `frequency` / the `[signals]` presets, derives the number of frequencies, **and**, when `mrtk \
+  run` decodes Septentrio SBF, selects which observation code occupies each band's slot (so e.g. GLONASS \
+  L2C/A can be used as the iono-free 2nd frequency without the legacy `-RL2C` receiver option — see \
+  [#189](https://github.com/h-shiono/MRTKLIB/issues/189)). There the SBF decoder keeps **only** the listed \
+  code on a configured band and drops the others, so list the code the receiver outputs: Septentrio \
+  outputs QZSS L2C as `J2L`, and `J2X` drops QZSS L2 \
+  ([#643](https://github.com/h-shiono/MRTKLIB/issues/643)). The other decoders and the RINEX reader do not \
+  filter by the listed code. List **every** band you want, for every constellation you want to constrain — \
+  `signals = [\"R2C\"]` alone derives nf=1 (single-frequency). A constellation you omit entirely keeps its \
+  default signal selection."""
+
+[option.pos1-robust]
+path = "positioning.robust"
+type = "enum"
+enum = "ROBOPT"
+modes = "SPP"
+description = "Robust estimation strategy for single-point positioning (down-weights outliers via M-estimation)."
+
+[option.pos1-robustk0]
+path = "positioning.robust_k0"
+type = "float"
+modes = "SPP"
+description = """IGG-III robust weighting lower threshold k0 (standardized residual). Residuals below k0 keep full \
+  weight."""
+
+[option.pos1-robustk1]
+path = "positioning.robust_k1"
+type = "float"
+modes = "SPP"
+description = """IGG-III robust weighting upper threshold k1 (standardized residual). Residuals above k1 are rejected; \
+  between k0 and k1 the weight is tapered."""
+
+[option.pos1-tdcp]
+path = "positioning.tdcp"
+type = "enum"
+enum = "SWTOPT"
+modes = "SPP"
+description = "Time-differenced carrier phase (TDCP) velocity estimation and carrier-phase-based cycle-slip / jump QC."
+
+[option.pos1-tdcpjump]
+path = "positioning.tdcp_jump"
+type = "float"
+unit = "m"
+modes = "SPP"
+description = """TDCP position-jump rejection threshold (m). Epoch-to-epoch jumps exceeding this are rejected as \
+  outliers."""
+
+[option.pos1-gridsel]
+path = "positioning.clas.grid_selection_radius"
+type = "int"
+unit = "m"
+modes = "PPP-RTK, VRS"
+description = """CLAS grid search radius (m). Controls how far from the rover to search for grid-based \
+  tropospheric/ionospheric corrections."""
+
+[option.pos1-rectype]
+path = "positioning.clas.receiver_type"
+type = "str"
+modes = "PPP-RTK, VRS"
+description = "Rover receiver type identifier. Used for ISB (inter-system bias) table lookup."
+
+[option.pos1-seedenh]
+path = "positioning.clas.enhanced_spp_seed"
+type = "enum"
+enum = "SEEDOPT"
+modes = "PPP-RTK"
+description = """Enhanced SPP seed for CLAS PPP-RTK reconvergence. Selects the code / Doppler QC stack used to seed the \
+  float filter after outages (opt-in; the default base seed uses C/N0 + TDCP)."""
+
+[option.pos1-snrmask_r]
+path = "positioning.snr_mask.rover_enabled"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Enable elevation-dependent SNR mask for the rover receiver."
+
+[option.pos1-snrmask_b]
+path = "positioning.snr_mask.base_enabled"
+type = "bool"
+enum = "SWTOPT"
+modes = "RTK"
+description = "Enable elevation-dependent SNR mask for the base station."
+
+[option.pos1-snrmask_L1]
+path = "positioning.snr_mask.L1"
+type = "snr"
+modes = "All"
+description = "L1 SNR mask values per elevation bin (dBHz)."
+
+[option.pos1-snrmask_L2]
+path = "positioning.snr_mask.L2"
+type = "snr"
+modes = "All"
+description = "L2 SNR mask values per elevation bin (dBHz)."
+
+[option.pos1-snrmask_L5]
+path = "positioning.snr_mask.L5"
+type = "snr"
+modes = "All"
+description = "L5 SNR mask values per elevation bin (dBHz)."
+
+[option.pos1-posopt1]
+path = "positioning.corrections.satellite_antenna"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Apply satellite antenna phase center offset correction using ANTEX file."
+
+[option.pos1-posopt2]
+path = "positioning.corrections.receiver_antenna"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Apply receiver antenna phase center offset/variation correction."
+
+[option.pos1-posopt3]
+path = "positioning.corrections.phase_windup"
+type = "enum"
+enum = "PHWOPT"
+modes = "PPP"
+description = "Phase wind-up correction."
+
+[option.pos1-posopt4]
+path = "positioning.corrections.exclude_eclipse"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP, PPP-RTK"
+description = "Exclude satellites in eclipse (yaw maneuver period) to avoid degraded orbit/clock."
+
+[option.pos1-posopt5]
+path = "positioning.corrections.raim_fde"
+type = "bool"
+enum = "SWTOPT"
+modes = "SPP"
+description = "RAIM fault detection and exclusion for single-point positioning."
+
+[option.pos1-posopt6]
+path = "positioning.corrections.iono_compensation"
+type = "enum"
+enum = "COMOPT"
+modes = "PPP-RTK, VRS, SSR2OSR"
+description = "Ionospheric compensation method for SSR-based processing."
+
+[option.pos1-posopt7]
+path = "positioning.corrections.partial_ar"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP-RTK, VRS"
+description = "Enable partial ambiguity resolution (fix a satellite subset)."
+
+[option.pos1-posopt8]
+path = "positioning.corrections.shapiro_delay"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP-RTK, VRS"
+description = "Apply relativistic Shapiro time delay correction."
+
+[option.pos1-posopt10]
+path = "positioning.corrections.no_phase_bias_adj"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP-RTK, VRS"
+description = "Disable phase bias adjustment. Used when phase bias is already applied by SSR corrections."
+
+[option.pos1-posopt11]
+path = "positioning.corrections.gps_frequency"
+type = "enum"
+enum = "FRQOPT2"
+modes = "PPP-RTK, VRS"
+description = """GPS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists GPS L5 \
+  but not L2, `l1` when it lists L1 only, else the claslib default (L2)."""
+
+[option.pos1-posopt12]
+path = "positioning.corrections.snr_fixed"
+type = "int"
+unit = "dB-Hz"
+modes = "SSR2OSR"
+description = "Fixed output SNR (integer dB-Hz). 0 uses the elevation-dependent SNR model."
+
+[option.pos1-posopt13]
+path = "positioning.corrections.qzs_frequency"
+type = "enum"
+enum = "FRQOPT2"
+modes = "PPP-RTK, VRS"
+description = """QZS frequency pair selection for CLAS processing. `auto` (default): `l1+l5` when `signals` lists QZS L5 \
+  but not L2, `l1` when it lists L1 only, else the claslib default (L2)."""
+
+[option.pos1-tidecorr]
+path = "positioning.corrections.tidal_correction"
+type = "enum"
+enum = "TIDEOPT"
+modes = "PPP, PPP-RTK, VRS"
+description = "Tidal displacement correction. Option `solid+otl-clasgrid+pole` uses CLAS grid-based ocean tide loading."
+
+[option.pos1-ionoopt]
+path = "positioning.atmosphere.ionosphere"
+type = "enum"
+enum = "IONOPT"
+modes = "All"
+description = """Ionospheric correction model. PPP uses `dual-freq` or `est-stec`. PPP-RTK uses `est-stec` or \
+  `est-adaptive`. RTK typically uses `dual-freq`."""
+
+[option.pos1-tropopt]
+path = "positioning.atmosphere.troposphere"
+type = "enum"
+enum = "TRPOPT"
+modes = "All"
+description = "Tropospheric correction model. PPP/PPP-RTK use `est-ztd` or `est-ztdgrad`. SPP/RTK typically use `saas`."
+
+[option.pos2-armode]
+path = "ambiguity_resolution.mode"
+type = "enum"
+enum = "ARMOPT"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Ambiguity resolution strategy."
+
+[option.pos2-gpsarmode]
+path = "ambiguity_resolution.gps_ar"
+type = "bool"
+enum = "SWTOPT"
+modes = "RTK"
+description = "GPS AR mode for GLONASS fix-and-hold second pass."
+
+[option.pos2-gloarmode]
+path = "ambiguity_resolution.glonass_ar"
+type = "enum"
+enum = "GAROPT"
+modes = "RTK"
+description = "GLONASS ambiguity resolution mode."
+
+[option.pos2-bdsarmode]
+path = "ambiguity_resolution.bds_ar"
+type = "bool"
+enum = "SWTOPT"
+modes = "RTK, PPP-RTK"
+description = "BDS ambiguity resolution enable/disable."
+
+[option.pos2-qzsarmode]
+path = "ambiguity_resolution.qzs_ar"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP-RTK, VRS"
+description = "Fix QZS ambiguities. When off, they stay float and the QZS observations are still used."
+
+[option.pos2-bds3igso]
+path = "ambiguity_resolution.bds3_igso_sats"
+type = "siglist"
+modes = "PPP"
+description = """BeiDou-3 IGSO satellites, which PPP-AR never takes as the reference satellite and excludes first in \
+  partial AR (ranges such as `\"C06-C08\"` are accepted). Default (empty or absent): `C06-C08`, the IGSO \
+  PRNs since the 2026-04 PRN reassignment. Use `[\"C38-C40\"]` for data before 2026-04-10. See [BeiDou PRN \
+  Reassignment](../guide/beidou-prn-reassignment.md)."""
+
+[option.pos2-arsys]
+path = "ambiguity_resolution.systems"
+type = "int"
+modes = "PPP"
+description = "Constellation bitmask for AR. Limits which systems participate in integer ambiguity resolution."
+
+[option.pos2-arthres]
+path = "ambiguity_resolution.thresholds.ratio"
+type = "float"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "LAMBDA ratio test threshold (2nd-best / best). Typical value: 3.0."
+
+[option.pos2-arthres1]
+path = "ambiguity_resolution.thresholds.ratio1"
+type = "float"
+modes = "RTK, PPP, PPP-RTK"
+description = "Secondary AR threshold. In MADOCA-PPP: max 3D position std-dev to start narrow-lane AR."
+
+[option.pos2-arthres5]
+path = "ambiguity_resolution.thresholds.ratio5"
+type = "float"
+modes = "RTK"
+description = "Adaptive lower clamp for the AR ratio threshold."
+
+[option.pos2-arthres6]
+path = "ambiguity_resolution.thresholds.ratio6"
+type = "float"
+modes = "RTK"
+description = "Adaptive upper clamp for the AR ratio threshold."
+
+[option.pos2-aralpha]
+path = "ambiguity_resolution.thresholds.alpha"
+type = "enum"
+enum = "ARALPHAOPT"
+modes = "PPP-RTK, VRS"
+description = "Significance level of the AR ratio test. A lower level needs a higher ratio to fix. Default: `5%`."
+
+[option.pos2-arelmask]
+path = "ambiguity_resolution.thresholds.elevation_mask"
+type = "float"
+unit = "deg"
+modes = "RTK, PPP-RTK, VRS"
+description = "Minimum satellite elevation for AR participation (degrees)."
+
+[option.pos2-elmaskhold]
+path = "ambiguity_resolution.thresholds.hold_elevation"
+type = "float"
+unit = "deg"
+modes = "RTK, PPP-RTK, VRS"
+description = "Minimum satellite elevation for fix-and-hold constraint application (degrees)."
+
+[option.pos2-maxpdopar]
+path = "ambiguity_resolution.thresholds.max_pdop_ar"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Maximum PDOP for attempting ambiguity resolution. 0 = no limit."
+
+[option.pos2-maxpdophold]
+path = "ambiguity_resolution.thresholds.max_pdop_hold"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Maximum PDOP for applying the fix-and-hold constraint. 0 = no limit."
+
+[option.pos2-refdop]
+path = "ambiguity_resolution.thresholds.reference_dop"
+type = "enum"
+enum = "DOPOPT"
+modes = "PPP-RTK, VRS"
+description = "Reference DOP formulation used for AR validation."
+
+[option.pos2-arlockcnt]
+path = "ambiguity_resolution.counters.lock_count"
+type = "int"
+modes = "RTK, PPP-RTK, VRS"
+description = "Minimum continuous lock count before a satellite participates in AR."
+
+[option.pos2-arminfix]
+path = "ambiguity_resolution.counters.min_fix"
+type = "int"
+modes = "RTK, PPP-RTK"
+description = "Minimum fix epochs before applying fix-and-hold constraint."
+
+[option.pos2-armaxiter]
+path = "ambiguity_resolution.counters.max_iterations"
+type = "int"
+modes = "PPP"
+description = "Maximum LAMBDA search iterations per epoch."
+
+[option.pos2-aroutcnt]
+path = "ambiguity_resolution.counters.out_count"
+type = "int"
+modes = "RTK, PPP-RTK, VRS"
+description = "Reset ambiguity after this many continuous outage epochs."
+
+[option.pos2-arminamb]
+path = "ambiguity_resolution.partial_ar.min_ambiguities"
+type = "int"
+modes = "PPP-RTK, VRS"
+description = "Minimum number of ambiguities required for partial AR attempt."
+
+[option.pos2-armaxdelsat]
+path = "ambiguity_resolution.partial_ar.max_excluded_sats"
+type = "int"
+modes = "PPP-RTK, VRS"
+description = "Maximum satellites to exclude during partial AR satellite rotation."
+
+[option.pos2-arminfixsats]
+path = "ambiguity_resolution.partial_ar.min_fix_sats"
+type = "int"
+modes = "RTK, PPP-RTK"
+description = "Minimum DD pairs required for a valid fix. 0 = disabled."
+
+[option.pos2-armindropsats]
+path = "ambiguity_resolution.partial_ar.min_drop_sats"
+type = "int"
+modes = "RTK"
+description = "Minimum DD pairs before excluding the weakest satellite in partial AR. 0 = disabled."
+
+[option.pos2-arminholdsats]
+path = "ambiguity_resolution.partial_ar.min_hold_sats"
+type = "int"
+modes = "RTK"
+description = "Minimum DD pairs for fix-and-hold mode activation. 0 = no minimum."
+
+[option.pos2-arfilter]
+path = "ambiguity_resolution.partial_ar.ar_filter"
+type = "bool"
+enum = "SWTOPT"
+modes = "RTK, PPP-RTK"
+description = "Exclude newly-locked satellites that degrade the AR ratio."
+
+[option.pos2-varholdamb]
+path = "ambiguity_resolution.hold.variance"
+type = "float"
+unit = "cyc^2"
+modes = "RTK, PPP-RTK, VRS"
+description = """Variance of held ambiguity pseudo-observation (cyc²). Controls how tightly held ambiguities constrain \
+  the filter. Unset: 0.001. RTK and PPP-RTK use 0.001 for values <= 0 (a `.conf` saved by an older `mrtk \
+  run` may carry 0); VRS uses the value as given."""
+
+[option.pos2-rejionno]
+path = "rejection.innovation"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK"
+description = """Innovation (pre-fit residual) threshold. Observations exceeding this are rejected. RTK (m): carrier \
+  phase, and pseudorange unless `code_innovation` is set; 0 disables the test. PPP (m): all residuals. \
+  PPP-RTK: fallback (σ) for each of `l1_l2_residual`, `dispersive` and `non_dispersive` left at 0; \
+  positive per-component thresholds stay active when this is 0. Legacy names `pos2-rejionno`, \
+  `pos2-rejphase` (demo5, read only)."""
+
+[option.pos2-rejcode]
+path = "rejection.code_innovation"
+type = "float"
+unit = "m"
+modes = "DGPS, RTK"
+description = """Pseudorange double-difference innovation threshold (m). Unset: same as `innovation`; 0: no pseudorange \
+  innovation test."""
+
+[option.pos2-rejionno1]
+path = "rejection.l1_l2_residual"
+type = "float"
+unit = "sigma"
+modes = "PPP-RTK, VRS"
+description = "L1/L2 residual rejection threshold (σ)."
+
+[option.pos2-rejionno2]
+path = "rejection.dispersive"
+type = "float"
+unit = "sigma"
+modes = "PPP-RTK, VRS"
+description = "Dispersive (ionospheric) residual rejection threshold (σ)."
+
+[option.pos2-rejionno3]
+path = "rejection.non_dispersive"
+type = "float"
+unit = "sigma"
+modes = "PPP-RTK, VRS"
+description = "Non-dispersive (geometric) residual rejection threshold (σ)."
+
+[option.pos2-rejionno4]
+path = "rejection.hold_chi_square"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Chi-square threshold for hold-mode outlier detection."
+
+[option.pos2-rejionno5]
+path = "rejection.fix_chi_square"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Chi-square threshold for fix-mode outlier detection."
+
+[option.pos2-rejethres]
+path = "rejection.spp_residual"
+type = "float"
+unit = "m"
+modes = "SPP"
+description = "SPP pseudorange residual rejection threshold (m) used by RAIM FDE."
+
+[option.pos2-rejeminsat]
+path = "rejection.spp_min_sats"
+type = "int"
+modes = "SPP"
+description = "Minimum number of satellites SPP RAIM FDE retains before it stops excluding outliers."
+
+[option.pos2-rejgdop]
+path = "rejection.gdop"
+type = "float"
+modes = "All"
+description = "Maximum GDOP for valid solution output."
+
+[option.pos2-rejdiffpse]
+path = "rejection.pseudorange_diff"
+type = "float"
+unit = "m"
+modes = "VRS"
+description = "Pseudorange consistency check threshold (m). Rejects satellites with large code-phase disagreement."
+
+[option.pos2-poserrcnt]
+path = "rejection.position_error_count"
+type = "int"
+unit = "cnt"
+modes = "VRS"
+description = "Number of consecutive position error epochs before filter reset."
+
+[option.pos2-slipthres]
+path = "slip_detection.threshold"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Geometry-free (LG) cycle slip detection threshold (m). 0 = disabled."
+
+[option.pos2-thresdop]
+path = "slip_detection.doppler"
+type = "float"
+unit = "cyc/s"
+modes = "RTK, PPP, PPP-RTK"
+description = "Doppler-phase rate cycle slip detection threshold (cyc/s). 0 = disabled."
+
+[option.pos2-niter]
+path = "kalman_filter.iterations"
+type = "int"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Number of measurement update iterations per epoch. More iterations improve linearization accuracy."
+
+[option.stats-eratio1]
+path = "kalman_filter.measurement_error.code_phase_ratio_L1"
+type = "float"
+modes = "All"
+description = "Code/phase measurement error ratio for L1. Code error = phase error × ratio. Typical: 100."
+
+[option.stats-eratio2]
+path = "kalman_filter.measurement_error.code_phase_ratio_L2"
+type = "float"
+modes = "All"
+description = "Code/phase measurement error ratio for L2."
+
+[option.stats-eratio3]
+path = "kalman_filter.measurement_error.code_phase_ratio_L5"
+type = "float"
+modes = "All"
+description = "Code/phase measurement error ratio for L5."
+
+[option.stats-semicodeless]
+path = "kalman_filter.measurement_error.semicodeless_code_factor"
+type = "float"
+modes = "PPP"
+description = """Code standard-deviation factor for GPS semi-codeless P(Y) tracking (C1P/C1Y/C1W, C2P/C2Y/C2W/C2D), \
+  applied on top of the code/phase ratio. 1.0 = off. Uncombined model only (no effect with `ionosphere = \
+  \"dual-freq\"`). Receiver- and site-dependent: set it (e.g. 1.5) only when C2W is clearly noisier than \
+  C1C in the data (#616)."""
+
+[option.stats-errphase]
+path = "kalman_filter.measurement_error.phase"
+type = "float"
+unit = "m"
+modes = "All"
+description = """Base carrier phase measurement error (m). Used in elevation-dependent weighting: error = phase + \
+  phase_elevation / sin(el)."""
+
+[option.stats-errphaseel]
+path = "kalman_filter.measurement_error.phase_elevation"
+type = "float"
+unit = "m"
+modes = "All"
+description = "Elevation-dependent carrier phase error coefficient (m)."
+
+[option.stats-errphasebl]
+path = "kalman_filter.measurement_error.phase_baseline"
+type = "float"
+unit = "m/10km"
+modes = "RTK"
+description = "Baseline-length-dependent phase error (m/10km). Proportional to rover–base distance."
+
+[option.stats-errdoppler]
+path = "kalman_filter.measurement_error.doppler"
+type = "float"
+unit = "Hz"
+modes = "All"
+description = "Doppler measurement error (Hz)."
+
+[option.stats-snrmax]
+path = "kalman_filter.measurement_error.snr_max"
+type = "float"
+unit = "dBHz"
+modes = "SPP, RTK"
+description = """C/N0 at which the SNR-based measurement weighting model saturates (dBHz). Used when C/N0 weighting is \
+  enabled."""
+
+[option.stats-errsnr]
+path = "kalman_filter.measurement_error.snr_error"
+type = "float"
+unit = "m"
+modes = "SPP, RTK"
+description = "Carrier phase measurement error at the SNR-weighting reference level (m)."
+
+[option.stats-erriono]
+path = "kalman_filter.measurement_error.ionosphere"
+type = "float"
+unit = "m"
+modes = "PPP-RTK"
+description = """Additional ionosphere estimation-error term in the CLAS measurement variance model (m). Active when \
+  ionosphere estimation is enabled."""
+
+[option.stats-errtrop]
+path = "kalman_filter.measurement_error.troposphere"
+type = "float"
+unit = "m"
+modes = "PPP-RTK"
+description = """Additional troposphere estimation-error term in the CLAS measurement variance model (m). Active when \
+  troposphere estimation is enabled."""
+
+[option.stats-uraratio]
+path = "kalman_filter.measurement_error.ura_ratio"
+type = "float"
+modes = "PPP"
+description = "User Range Accuracy scaling ratio. Adjusts satellite-specific weighting based on broadcast URA."
+
+[option.stats-stdbias]
+path = "kalman_filter.initial_std.bias"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Initial standard deviation for carrier phase bias states (m)."
+
+[option.stats-stdiono]
+path = "kalman_filter.initial_std.ionosphere"
+type = "float"
+unit = "m"
+modes = "PPP-RTK, VRS"
+description = "Initial standard deviation for ionospheric delay states (m)."
+
+[option.stats-stdtrop]
+path = "kalman_filter.initial_std.troposphere"
+type = "float"
+unit = "m"
+modes = "RTK, PPP-RTK, VRS"
+description = "Initial standard deviation for tropospheric delay states (m)."
+
+[option.stats-prnbias]
+path = "kalman_filter.process_noise.bias"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Process noise for carrier phase bias states (m/√s)."
+
+[option.stats-prniono]
+path = "kalman_filter.process_noise.ionosphere"
+type = "float"
+unit = "m"
+modes = "PPP-RTK, VRS"
+description = "Process noise for ionospheric delay states (m/√s)."
+
+[option.stats-prnionomax]
+path = "kalman_filter.process_noise.iono_max"
+type = "float"
+unit = "m"
+modes = "PPP-RTK, VRS"
+description = "Maximum ionospheric process noise clamp (m). Prevents excessive iono state growth."
+
+[option.stats-prntrop]
+path = "kalman_filter.process_noise.troposphere"
+type = "float"
+unit = "m"
+modes = "PPP, PPP-RTK, VRS"
+description = "Process noise for tropospheric delay states (m/√s)."
+
+[option.stats-prnaccelh]
+path = "kalman_filter.process_noise.accel_h"
+type = "float"
+unit = "m/s^2"
+modes = "All"
+description = "Horizontal acceleration process noise (m/s²). Active when `dynamics = true`."
+
+[option.stats-prnaccelv]
+path = "kalman_filter.process_noise.accel_v"
+type = "float"
+unit = "m/s^2"
+modes = "All"
+description = "Vertical acceleration process noise (m/s²). Active when `dynamics = true`."
+
+[option.stats-prnposith]
+path = "kalman_filter.process_noise.position_h"
+type = "float"
+unit = "m"
+modes = "PPP-RTK, VRS"
+description = "Horizontal position process noise (m)."
+
+[option.stats-prnpositv]
+path = "kalman_filter.process_noise.position_v"
+type = "float"
+unit = "m"
+modes = "PPP-RTK, VRS"
+description = "Vertical position process noise (m)."
+
+[option.stats-prnpos]
+path = "kalman_filter.process_noise.position"
+type = "float"
+unit = "m"
+modes = "PPP"
+description = "General position process noise for static PPP states (m)."
+
+[option.stats-prnifb]
+path = "kalman_filter.process_noise.ifb"
+type = "float"
+unit = "m"
+modes = "PPP"
+description = "Inter-frequency bias process noise (m). For multi-frequency PPP bias estimation."
+
+[option.stats-tconstiono]
+path = "kalman_filter.process_noise.iono_time_const"
+type = "float"
+unit = "s"
+modes = "PPP-RTK, VRS"
+description = "Ionospheric time constant (s). Controls iono state temporal correlation in the adaptive filter."
+
+[option.stats-clkstab]
+path = "kalman_filter.process_noise.clock_stability"
+type = "float"
+unit = "s/s"
+modes = "RTK, VRS"
+description = "Receiver clock stability (s/s). Used in clock state prediction."
+
+[option.pos2-prnadpt]
+path = "positioning.clas.adaptive_filter.enabled"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP-RTK, VRS"
+description = "Enable adaptive Kalman filter process noise scaling."
+
+[option.pos2-forgetion]
+path = "positioning.clas.adaptive_filter.iono_forgetting"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Forgetting factor for ionospheric state (0–1). Lower = faster adaptation."
+
+[option.pos2-afgainion]
+path = "positioning.clas.adaptive_filter.iono_gain"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Adaptive gain for ionospheric process noise adjustment."
+
+[option.pos2-forgetpva]
+path = "positioning.clas.adaptive_filter.pva_forgetting"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Forgetting factor for position/velocity/acceleration states (0–1)."
+
+[option.pos2-afgainpva]
+path = "positioning.clas.adaptive_filter.pva_gain"
+type = "float"
+modes = "PPP-RTK, VRS"
+description = "Adaptive gain for PVA process noise adjustment."
+
+[option.pos2-siggps]
+path = "signals.gps"
+type = "enum"
+enum = "SIGOPT1"
+modes = "PPP, PPP-RTK, VRS"
+description = """GPS frequency pair selection for the SSR-corrected measurement model. Applied via `apply_pppsig()` for \
+  every correction source except `igs`, so it also reshapes the observation set used by CLAS PPP-RTK / \
+  VRS."""
+
+[option.pos2-sigqzs]
+path = "signals.qzs"
+type = "enum"
+enum = "SIGOPT2"
+modes = "PPP, PPP-RTK, VRS"
+description = "QZS frequency pair selection."
+
+[option.pos2-siggal]
+path = "signals.galileo"
+type = "enum"
+enum = "SIGOPT3"
+modes = "PPP, PPP-RTK, VRS"
+description = "Galileo frequency pair selection."
+
+[option.pos2-sigbds2]
+path = "signals.bds2"
+type = "enum"
+enum = "SIGOPT4"
+modes = "PPP, PPP-RTK, VRS"
+description = "BDS-2 frequency pair selection."
+
+[option.pos2-sigbds3]
+path = "signals.bds3"
+type = "enum"
+enum = "SIGOPT5"
+modes = "PPP, PPP-RTK, VRS"
+description = "BDS-3 frequency pair selection."
+
+[option.pos2-ign_chierr]
+path = "positioning.spp.ignore_chi_error"
+type = "bool"
+enum = "SWTOPT"
+modes = "SPP"
+description = "Ignore chi-square test errors in SPP solution validation."
+
+[option.pos2-ionocorr]
+path = "positioning.madoca.iono_correction"
+type = "bool"
+enum = "SWTOPT"
+modes = "PPP"
+description = "Enable ionospheric correction in MADOCA-PPP processing."
+
+[option.pos2-pppsatcb]
+path = "positioning.ppp.satellite_clock_bias"
+type = "int"
+modes = "PPP"
+description = "PPP satellite code bias source selection."
+
+[option.pos2-pppsatpb]
+path = "positioning.ppp.satellite_phase_bias"
+type = "int"
+modes = "PPP"
+description = "PPP satellite phase bias source selection."
+
+[option.pos2-uncorrbias]
+path = "positioning.ppp.drop_uncorrected_code"
+type = "bool"
+enum = "SWTOPT"
+convert_enum = false
+modes = "PPP"
+description = """In uncombined IGS PPP, discard a pseudorange measurement when its satellite or receiver code bias is \
+  unavailable. A pseudorange corrected with the code bias of another code of the same signal (Bias-SINEX \
+  fallback) is kept."""
+
+[option.pos2-clkjump]
+path = "positioning.ppp.clock_jump"
+type = "bool"
+enum = "SWTOPT"
+convert_enum = false
+modes = "PPP"
+description = "Reset PPP phase-bias states at a GPS day boundary."
+
+[option.pos2-maxbiasdt]
+path = "positioning.ppp.max_bias_dt"
+type = "int"
+unit = "s"
+modes = "PPP"
+description = "Maximum age of bias correction data (s) before invalidation."
+
+[option.misc-pppopt]
+path = "positioning.ppp.options"
+type = "str"
+modes = "PPP"
+description = "PPP processing option string (passed to PPP engine)."
+
+[option.pos2-phasshft]
+path = "positioning.clas.ambiguities.phase_shift"
+type = "enum"
+enum = "PSHFTOPT"
+modes = "PPP-RTK, VRS"
+description = "Phase cycle shift correction. Corrects quarter-cycle shifts between systems."
+
+[option.pos2-isb]
+path = "positioning.clas.ambiguities.isb"
+type = "bool"
+enum = "ISBOPT"
+# C also accepts "table". Keep the converter's on/off spelling.
+convert_enum = "SWTOPT"
+modes = "PPP-RTK, VRS"
+description = "Inter-system bias estimation mode."
+
+[option.pos2-rectype]
+path = "positioning.clas.ambiguities.reference_type"
+type = "str"
+modes = "PPP-RTK, VRS"
+description = "Reference station receiver type for ISB table lookup."
+
+[option.misc-maxobsloss]
+path = "positioning.clas.resilience.max_obs_loss"
+type = "float"
+unit = "s"
+modes = "PPP-RTK"
+description = "Maximum observation gap duration before filter reset (s)."
+
+[option.misc-floatcnt]
+path = "positioning.clas.resilience.float_count"
+type = "int"
+unit = "epoch"
+modes = "PPP-RTK, VRS"
+description = "Number of float epochs before triggering filter reset."
+
+[option.misc-l6mrg]
+path = "positioning.clas.resilience.l6_merge"
+type = "int"
+modes = "PPP-RTK, VRS"
+description = """L6 message merge mode for CLAS corrections, across the two CLAS transmit pattern channels. `0` = off \
+  (channel 0 only). `1` = merge, choosing the per-satellite channel with more valid observations. `2` = \
+  merge with load-balanced channel choice. Applies to post-processing PPP-RTK (since the dual-channel \
+  correction merge, [#303](https://github.com/h-shiono/MRTKLIB/issues/303)) and VRS-RTK, and to real-time \
+  `mrtk run` ([#309](https://github.com/h-shiono/MRTKLIB/issues/309)), where a channel is keyed to an L6 \
+  transmit pattern — two `clas` input streams, or one UBX/SBF/DGS stream carrying both patterns. Enabled \
+  by default in the real-time CLAS configs; an epoch in which only one channel has corrections is served \
+  from that channel, so a satellite handover on one pattern does not interrupt positioning."""
+
+[option.misc-regularly]
+path = "positioning.clas.resilience.reset_interval"
+type = "int"
+modes = "PPP-RTK, VRS"
+description = "Regular filter reset interval (s). 0 = disabled."
+
+[option.pos2-maxage]
+path = "positioning.relative.max_age"
+type = "float"
+unit = "s"
+modes = "RTK, VRS"
+description = "Maximum age of differential correction (s)."
+
+[option.pos2-baselen]
+path = "positioning.relative.baseline_length"
+type = "float"
+unit = "m"
+modes = "RTK"
+description = "Baseline length constraint (m). 0 = no constraint."
+
+[option.pos2-basesig]
+path = "positioning.relative.baseline_sigma"
+type = "float"
+unit = "m"
+modes = "RTK"
+description = "Standard deviation of baseline length constraint (m)."
+
+[option.misc-timeinterp]
+path = "positioning.relative.time_interpolation"
+type = "bool"
+enum = "SWTOPT"
+modes = "RTK, VRS, PP"
+description = "Enable time interpolation between observation epochs."
+
+[option.misc-rnxopt1]
+path = "input.rinex.option_1"
+type = "str"
+modes = "All"
+description = "RINEX conversion option string for rover stream."
+
+[option.misc-rnxopt2]
+path = "input.rinex.option_2"
+type = "str"
+modes = "All"
+description = "RINEX conversion option string for base stream."
+
+[option.misc-rtcmopt]
+path = "input.rtcm.options"
+type = "str"
+modes = "RT, PP"
+description = "RTCM decoder option string."
+
+[option.misc-sbasatsel]
+path = "input.sbas.satellite"
+type = "int"
+modes = "RT, PP"
+description = "SBAS satellite selection."
+
+[option.ant1-postype]
+path = "antenna.rover.position_type"
+type = "enum"
+enum = "POSOPT"
+modes = "All"
+description = "Rover position input type."
+
+[option.ant1-pos1]
+path = "antenna.rover.position_1"
+type = "float"
+unit = "deg|m"
+modes = "All"
+description = "Rover position coordinate 1 (latitude or X, depending on `position_type`)."
+
+[option.ant1-pos2]
+path = "antenna.rover.position_2"
+type = "float"
+unit = "deg|m"
+modes = "All"
+description = "Rover position coordinate 2 (longitude or Y)."
+
+[option.ant1-pos3]
+path = "antenna.rover.position_3"
+type = "float"
+unit = "m|m"
+modes = "All"
+description = "Rover position coordinate 3 (height or Z)."
+
+[option.ant1-anttype]
+path = "antenna.rover.type"
+type = "str"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Rover antenna type (must match ANTEX file entry). `*` = use RINEX header."
+
+[option.ant1-antdele]
+path = "antenna.rover.delta_e"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Rover antenna delta East offset (m)."
+
+[option.ant1-antdeln]
+path = "antenna.rover.delta_n"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Rover antenna delta North offset (m)."
+
+[option.ant1-antdelu]
+path = "antenna.rover.delta_u"
+type = "float"
+unit = "m"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Rover antenna delta Up offset (m)."
+
+[option.ant2-postype]
+path = "antenna.base.position_type"
+type = "enum"
+enum = "POSOPT"
+modes = "RTK, VRS"
+description = "Base station position input type."
+
+[option.ant2-pos1]
+path = "antenna.base.position_1"
+type = "float"
+unit = "deg|m"
+modes = "RTK, VRS"
+description = "Base position coordinate 1."
+
+[option.ant2-pos2]
+path = "antenna.base.position_2"
+type = "float"
+unit = "deg|m"
+modes = "RTK, VRS"
+description = "Base position coordinate 2."
+
+[option.ant2-pos3]
+path = "antenna.base.position_3"
+type = "float"
+unit = "m|m"
+modes = "RTK, VRS"
+description = "Base position coordinate 3."
+
+[option.ant2-anttype]
+path = "antenna.base.type"
+type = "str"
+modes = "RTK, VRS"
+description = "Base antenna type."
+
+[option.ant2-antdele]
+path = "antenna.base.delta_e"
+type = "float"
+unit = "m"
+modes = "RTK, VRS"
+description = "Base antenna delta East offset (m)."
+
+[option.ant2-antdeln]
+path = "antenna.base.delta_n"
+type = "float"
+unit = "m"
+modes = "RTK, VRS"
+description = "Base antenna delta North offset (m)."
+
+[option.ant2-antdelu]
+path = "antenna.base.delta_u"
+type = "float"
+unit = "m"
+modes = "RTK, VRS"
+description = "Base antenna delta Up offset (m)."
+
+[option.ant2-maxaveep]
+path = "antenna.base.max_average_epochs"
+type = "int"
+modes = "RT"
+description = "Maximum epochs for base position averaging in real-time mode."
+
+[option.ant2-initrst]
+path = "antenna.base.init_reset"
+type = "bool"
+enum = "SWTOPT"
+modes = "RT"
+description = "Reset base position averaging on restart."
+
+[option.out-solformat]
+path = "output.format"
+type = "enum"
+enum = "SOLOPT"
+modes = "All"
+description = "Solution output format."
+
+[option.out-outhead]
+path = "output.header"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Output header line with option summary."
+
+[option.out-outopt]
+path = "output.options"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Output processing options in header."
+
+[option.out-outvel]
+path = "output.velocity"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Include velocity in solution output."
+
+[option.out-timesys]
+path = "output.time_system"
+type = "enum"
+enum = "TSYOPT"
+modes = "All"
+description = "Time system for output."
+
+[option.out-timeform]
+path = "output.time_format"
+type = "enum"
+enum = "TFTOPT"
+modes = "All"
+description = "Time format."
+
+[option.out-timendec]
+path = "output.time_decimals"
+type = "int"
+modes = "All"
+description = "Number of decimal digits for time output."
+
+[option.out-degform]
+path = "output.coordinate_format"
+type = "enum"
+enum = "DFTOPT"
+modes = "All"
+description = "Coordinate format."
+
+[option.out-fieldsep]
+path = "output.field_separator"
+type = "str"
+modes = "All"
+description = "Field separator character for output."
+
+[option.out-outsingle]
+path = "output.single_output"
+type = "bool"
+enum = "SWTOPT"
+modes = "All"
+description = "Output SPP solution alongside fixed solution."
+
+[option.out-maxsolstd]
+path = "output.max_solution_std"
+type = "float"
+unit = "m"
+modes = "All"
+description = "Maximum solution standard deviation for output (m). Solutions exceeding this are suppressed."
+
+[option.out-height]
+path = "output.height_type"
+type = "enum"
+enum = "HGTOPT"
+modes = "All"
+description = "Height output type."
+
+[option.out-geoid]
+path = "output.geoid_model"
+type = "enum"
+enum = "GEOOPT"
+modes = "All"
+description = "Geoid model for geodetic height conversion."
+
+[option.out-solstatic]
+path = "output.static_solution"
+type = "enum"
+enum = "STAOPT"
+modes = "PP"
+description = "Static mode output control."
+
+[option.out-nmeaintv1]
+path = "output.nmea_interval_1"
+type = "float"
+unit = "s"
+modes = "All"
+description = "NMEA GGA/RMC output interval (s)."
+
+[option.out-nmeaintv2]
+path = "output.nmea_interval_2"
+type = "float"
+unit = "s"
+modes = "All"
+description = "NMEA GSA/GSV output interval (s)."
+
+[option.out-clasrefid]
+path = "output.clas_nmea_source_id"
+type = "bool"
+enum = "SWTOPT"
+convert_enum = false
+modes = "PPP-RTK"
+description = """Write the CLAS L6 source as the NMEA GGA station id: P1*100 + P2*10 + F, P1/P2 = L6 PRN - 192 of channel \
+  1/2 (0: none), F = facility + 1 (9: channels differ). On by default."""
+
+[option.out-outstat]
+path = "output.solution_status"
+type = "enum"
+enum = "STSOPT"
+modes = "PP"
+description = """Solution status output level (`residual` adds the `$SAT` records; their last field is the observation \
+  code used, where the engine records it). `mrtk run` takes the level as `-r LEVEL`."""
+
+[option.file-satantfile]
+path = "files.satellite_atx"
+type = "str"
+modes = "All"
+description = "Satellite antenna ANTEX file. Required for satellite antenna PCV correction."
+
+[option.file-rcvantfile]
+path = "files.receiver_atx"
+type = "str"
+modes = "RTK, PPP, PPP-RTK, VRS"
+description = "Receiver antenna ANTEX file. Required for receiver antenna PCV correction."
+
+[option.file-staposfile]
+path = "files.station_pos"
+type = "str"
+modes = "All"
+description = "Station position file for fixed/known positions."
+
+[option.file-geoidfile]
+path = "files.geoid"
+type = "str"
+modes = "All"
+description = "Geoid data file for geodetic height conversion."
+
+[option.file-ionofile]
+path = "files.ionosphere"
+type = "str"
+modes = "All"
+description = "IONEX ionosphere map file. Used when `ionosphere = ionex-tec`."
+
+[option.file-dcbfile]
+path = "files.dcb"
+type = "str"
+modes = "PPP"
+description = "Differential code bias file."
+
+[option.file-eopfile]
+path = "files.eop"
+type = "str"
+modes = "PPP, PPP-RTK"
+description = "Earth orientation parameter file for precise coordinate frame."
+
+[option.file-blqfile]
+path = "files.ocean_loading"
+type = "str"
+modes = "PPP, PPP-RTK"
+description = "BLQ ocean tide loading file. Required when `tidal_correction` includes OTL."
+
+[option.file-tempdir]
+path = "files.temp_dir"
+type = "str"
+modes = "All"
+description = "Temporary directory for intermediate files."
+
+[option.file-tracefile]
+path = "files.trace"
+type = "str"
+modes = "All"
+description = "Debug trace output file path."
+
+[option.file-fcbfile]
+path = "files.fcb"
+type = "str"
+modes = "PPP"
+description = "Fractional cycle bias file for PPP-AR."
+
+[option.file-biafile]
+path = "files.bias_sinex"
+type = "str"
+modes = "PPP"
+description = """Bias SINEX file for PPP satellite bias correction. When the file has no OSB for the observed code, the \
+  OSB of another code of the same signal is used (GPS and Galileo, grouped as in `has_sel_biascode()`), \
+  with a warning once per satellite and code; the code bias is then an approximation."""
+
+[option.file-cssrgridfile]
+path = "files.cssr_grid"
+type = "str"
+modes = "PPP-RTK, VRS"
+description = "CLAS CSSR grid definition file. Required for CLAS grid-based corrections."
+
+[option.file-isbfile]
+path = "files.isb_table"
+type = "str"
+modes = "PPP-RTK, VRS"
+description = "Inter-system bias correction table file."
+
+[option.file-phacycfile]
+path = "files.phase_cycle"
+type = "str"
+modes = "PPP-RTK, VRS"
+description = "Phase cycle shift correction table file."
+
+[option.misc-svrcycle]
+path = "server.cycle_ms"
+type = "int"
+table = "rcvopts"
+unit = "ms"
+modes = "RT"
+description = "Server main loop cycle interval (ms). Controls processing rate."
+
+[option.misc-timeout]
+path = "server.timeout_ms"
+type = "int"
+table = "rcvopts"
+unit = "ms"
+modes = "RT"
+description = "Stream read timeout (ms). After timeout, stream is considered disconnected."
+
+[option.misc-reconnect]
+path = "server.reconnect_ms"
+type = "int"
+table = "rcvopts"
+unit = "ms"
+modes = "RT"
+description = "Stream reconnection interval (ms) after disconnect."
+
+[option.misc-nmeacycle]
+path = "server.nmea_cycle_ms"
+type = "int"
+table = "rcvopts"
+unit = "ms"
+modes = "RT"
+description = "NMEA request transmission cycle (ms) for NTRIP caster position updates."
+
+[option.misc-buffsize]
+path = "server.buffer_size"
+type = "int"
+table = "rcvopts"
+unit = "bytes"
+modes = "RT"
+description = "Stream input buffer size (bytes)."
+
+[option.misc-navmsgsel]
+path = "server.nav_msg_select"
+type = "str"
+table = "rcvopts"
+enum = "MSGOPT"
+modes = "RT"
+description = "Navigation message type selection for multi-source environments."
+
+[option.misc-proxyaddr]
+path = "server.proxy"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "HTTP proxy address for NTRIP connections."
+
+[option.misc-fswapmargin]
+path = "server.swap_margin"
+type = "int"
+table = "rcvopts"
+unit = "s"
+modes = "RT"
+description = "File swap margin (s) for continuous logging across file boundaries."
+
+[option.misc-startcmd]
+path = "server.start_cmd"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "Shell command executed on server start."
+
+[option.misc-stopcmd]
+path = "server.stop_cmd"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "Shell command executed on server stop."
+
+[option.inpstr1-type]
+path = "streams.input.rover.type"
+type = "str"
+table = "rcvopts"
+enum = "ISTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.inpstr1-path]
+path = "streams.input.rover.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.inpstr1-format]
+path = "streams.input.rover.format"
+type = "str"
+table = "rcvopts"
+enum = "FMTOPT"
+modes = "RT"
+
+[option.inpstr2-type]
+path = "streams.input.base.type"
+type = "str"
+table = "rcvopts"
+enum = "ISTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.inpstr2-path]
+path = "streams.input.base.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.inpstr2-format]
+path = "streams.input.base.format"
+type = "str"
+table = "rcvopts"
+enum = "FMTOPT"
+modes = "RT"
+
+[option.inpstr2-nmeareq]
+path = "streams.input.base.nmeareq"
+type = "enum"
+reference_type = "bool"
+table = "rcvopts"
+enum = "NMEOPT"
+# The receiver accepts three values. The converter and reference currently use booleans.
+convert = "nmeareq"
+modes = "RT"
+
+[option.inpstr2-nmealat]
+path = "streams.input.base.nmealat"
+type = "float"
+table = "rcvopts"
+unit = "deg"
+modes = "RT"
+
+[option.inpstr2-nmealon]
+path = "streams.input.base.nmealon"
+type = "float"
+table = "rcvopts"
+unit = "deg"
+modes = "RT"
+
+[option.inpstr2-nmeahgt]
+path = "streams.input.base.nmeahgt"
+type = "float"
+table = "rcvopts"
+unit = "m"
+convert = "str"
+modes = "RT"
+
+[option.inpstr3-type]
+path = "streams.input.correction.type"
+type = "str"
+table = "rcvopts"
+enum = "ISTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.inpstr3-path]
+path = "streams.input.correction.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.inpstr3-format]
+path = "streams.input.correction.format"
+type = "str"
+table = "rcvopts"
+enum = "FMTOPT"
+modes = "RT"
+
+[option.outstr1-type]
+path = "streams.output.stream1.type"
+type = "str"
+table = "rcvopts"
+enum = "OSTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.outstr1-path]
+path = "streams.output.stream1.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.outstr1-format]
+path = "streams.output.stream1.format"
+type = "str"
+table = "rcvopts"
+enum = "SOLOPT"
+modes = "RT"
+
+[option.outstr2-type]
+path = "streams.output.stream2.type"
+type = "str"
+table = "rcvopts"
+enum = "OSTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.outstr2-path]
+path = "streams.output.stream2.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.outstr2-format]
+path = "streams.output.stream2.format"
+type = "str"
+table = "rcvopts"
+enum = "SOLOPT"
+modes = "RT"
+
+[option.logstr1-type]
+path = "streams.log.stream1.type"
+type = "str"
+table = "rcvopts"
+enum = "OSTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.logstr1-path]
+path = "streams.log.stream1.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.logstr2-type]
+path = "streams.log.stream2.type"
+type = "str"
+table = "rcvopts"
+enum = "OSTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.logstr2-path]
+path = "streams.log.stream2.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.logstr3-type]
+path = "streams.log.stream3.type"
+type = "str"
+table = "rcvopts"
+enum = "OSTOPT"
+convert = "stream_type"
+modes = "RT"
+
+[option.logstr3-path]
+path = "streams.log.stream3.path"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+
+[option.console-passwd]
+path = "console.passwd"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "Console login password."
+
+[option.console-timetype]
+path = "console.timetype"
+type = "enum"
+table = "rcvopts"
+enum = "TIMOPT"
+convert = "str"
+modes = "RT"
+description = "Console time display."
+
+[option.console-soltype]
+path = "console.soltype"
+type = "enum"
+table = "rcvopts"
+enum = "CONOPT"
+convert = "str"
+modes = "RT"
+description = "Console solution display format."
+
+[option.console-solflag]
+path = "console.solflag"
+type = "flag"
+table = "rcvopts"
+convert = "str"
+modes = "RT"
+description = "Console solution status flags (std / age / ratio / ns)."
+
+[option.file-cmdfile1]
+path = "files.cmd_file_1"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "Receiver command file for input stream 1."
+
+[option.file-cmdfile2]
+path = "files.cmd_file_2"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "Receiver command file for input stream 2."
+
+[option.file-cmdfile3]
+path = "files.cmd_file_3"
+type = "str"
+table = "rcvopts"
+modes = "RT"
+description = "Receiver command file for input stream 3."
